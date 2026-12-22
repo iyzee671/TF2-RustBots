@@ -23,6 +23,13 @@ jobs:
           path: deps/sourcemod
           submodules: recursive
 
+      - name: Checkout TF2 HL2SDK
+        uses: actions/checkout@v4
+        with:
+          repository: alliedmodders/hl2sdk
+          ref: tf2
+          path: deps/hl2sdk-tf2
+
       - name: Verify SourceMod extension API compatibility
         shell: bash
         run: grep -E '^[[:space:]]*#define[[:space:]]+SMINTERFACE_EXTENSIONAPI_VERSION[[:space:]]+8([[:space:]]|$)' deps/sourcemod/public/IExtensionSys.h
@@ -37,7 +44,7 @@ jobs:
         run: cargo build --manifest-path rust/Cargo.toml --release
 
       - name: Configure C++ ABI and SourceMod extension targets
-        run: cmake -S native -B build -DCMAKE_BUILD_TYPE=Release -DSOURCEMOD_SDK="${{ github.workspace }}/deps/sourcemod"
+        run: cmake -S native -B build -DCMAKE_BUILD_TYPE=Release -DSOURCEMOD_SDK="${{ github.workspace }}/deps/sourcemod" -DHL2SDK_TF2="${{ github.workspace }}/deps/hl2sdk-tf2"
 
       - name: Build C++/Rust ABI smoke test and SourceMod extension
         run: cmake --build build --config Release
