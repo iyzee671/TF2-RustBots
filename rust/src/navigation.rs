@@ -26,6 +26,8 @@ const NAV_CONNECTION_UNTRAVERSABLE_UP: u32 =
 const NAV_CONNECTION_UNTRAVERSABLE_DROP: u32 =
     crate::abi::SPAWN_AI_NAV_CONNECTION_UNTRAVERSABLE_DROP;
 const NAV_JUMP_COST_MULTIPLIER: f32 = 2.0;
+const NAV_ROUTE_SIDE_PREFERENCE_PENALTY: f32 = 1.015;
+const NAV_ROUTE_SIDE_DEAD_ZONE: f32 = 24.0;
 const COST_EPSILON: f32 = 0.000_01;
 
 #[derive(Clone, Copy, Debug)]
@@ -621,6 +623,66 @@ impl NavGraph {
         })
     }
 
+    /// Convert a validated A* area sequence into an explicit sequence of
+    /// directional portals for Navigation V2. The legacy follower uses a
+    /// 42-unit portal-edge inset to keep the player hull clear of jambs; the
+    /// original geometry helper already applies 28 units, so V2 trims a
+    /// further 14 units from each end.
+    #[allow(dead_code)] // Used when the V2 follower is connected to runtime movement.
+    pub(crate) fn build_route_corridor(
+        &self,
+        route: &[u32],
+    ) -> Option<crate::navigation_v2::RouteCorridor> {
+        if route.is_empty() {
+            return None;
+        }
+
+        let mut portals = Vec::with_capacity(route.len().saturating_sub(1));
+        for pair in route.windows(2) {
+            let from_area_id = pair[0];
+            let to_area_id = pair[1];
+            let &from_index = self.area_index.get(&from_area_id)?;
+            let &to_index = self.area_index.get(&to_area_id)?;
+            let from_node = &self.nodes[from_index];
+            let to_node = &self.nodes[to_index];
+            let edge = from_node.edges.iter()
+                .find(|edge| self.nodes[edge.to].id == to_area_id)?;
+
+            let (mut left, mut right) = self.portal_sides(from_index, edge)?;
+            let segment_dx = right.x - left.x;
+            let segment_dy = right.y - left.y;
+            let segment_length = (segment_dx * segment_dx + segment_dy * segment_dy).sqrt();
+            if segment_length > 0.001 {
+                let additional_inset = 14.0f32.min(segment_length * 0.5);
+                let scale = additional_inset / segment_length;
+                left.x += segment_dx * scale;
+                left.y += segment_dy * scale;
+                right.x -= segment_dx * scale;
+                right.y -= segment_dy * scale;
+            }
+
+            let center_dx = to_node.center.x - from_node.center.x;
+            let center_dy = to_node.center.y - from_node.center.y;
+            portals.push(crate::navigation_v2::RoutePortal::new(
+                from_area_id,
+                to_area_id,
+                crate::abi::SpawnAiVec3 {
+                    x: edge.portal_center.x,
+                    y: edge.portal_center.y,
+                    z: edge.portal_center.z,
+                },
+                crate::abi::SpawnAiVec3 { x: left.x, y: left.y, z: edge.portal_center.z },
+                crate::abi::SpawnAiVec3 { x: right.x, y: right.y, z: edge.portal_center.z },
+                center_dx,
+                center_dy,
+                to_node.center.z - from_node.center.z,
+                edge.flags,
+            ));
+        }
+
+        crate::navigation_v2::RouteCorridor::new(route.to_vec(), portals)
+    }
+
     fn portal_sides(
         &self,
         from_index: usize,
@@ -812,6 +874,21 @@ impl NavGraph {
         max_expansions: usize,
         avoided_edges: &[(u32, u32)],
     ) -> PathSearchResult {
+        self.find_path_avoiding_edges_with_preference(
+            start_area_id, goal_area_id, max_expansions, avoided_edges, 0,
+        )
+    }
+
+    /// Find a route with a bounded per-bot preference for one side of the
+    /// start-to-goal axis. This is a soft cost preference, never a hard block.
+    pub(crate) fn find_path_avoiding_edges_with_preference(
+        &self,
+        start_area_id: u32,
+        goal_area_id: u32,
+        max_expansions: usize,
+        avoided_edges: &[(u32, u32)],
+        route_preference: i8,
+    ) -> PathSearchResult {
         let Some(&start) = self.area_index.get(&start_area_id) else {
             return PathSearchResult::NotFound;
         };
@@ -828,6 +905,13 @@ impl NavGraph {
         if start == goal {
             return PathSearchResult::Found(vec![start_area_id]);
         }
+
+        let start_center = self.nodes[start].center;
+        let goal_center = self.nodes[goal].center;
+        let route_dx = goal_center.x - start_center.x;
+        let route_dy = goal_center.y - start_center.y;
+        let route_length = (route_dx * route_dx + route_dy * route_dy).sqrt();
+        let route_preference = route_preference.clamp(-1, 1);
 
         if max_expansions == 0 {
             return PathSearchResult::ExpansionLimit;
@@ -904,7 +988,26 @@ impl NavGraph {
                 } else {
                     transition_cost
                 };
-                let tentative_g = current.g_score + area_cost;
+                // A tiny cost preference distributes bots across near-equal
+                // corridors without excluding a materially better route.
+                let side_penalty = if route_length > 1.0 && route_preference != 0 {
+                    let next_center = self.nodes[next].center;
+                    let cross_track = route_dx * (next_center.y - start_center.y)
+                        - route_dy * (next_center.x - start_center.x);
+                    let lateral_offset = cross_track / route_length;
+                    let prefers_opposite_side = (route_preference > 0
+                        && lateral_offset < -NAV_ROUTE_SIDE_DEAD_ZONE)
+                        || (route_preference < 0
+                            && lateral_offset > NAV_ROUTE_SIDE_DEAD_ZONE);
+                    if prefers_opposite_side {
+                        NAV_ROUTE_SIDE_PREFERENCE_PENALTY
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
+                let tentative_g = current.g_score + area_cost * side_penalty;
                 if tentative_g + COST_EPSILON >= g_scores[next] {
                     continue;
                 }
@@ -923,6 +1026,171 @@ impl NavGraph {
             }
         }
 
+        PathSearchResult::NotFound
+    }
+
+    /// Keep A* as the authoritative planner. Only when it exhausts its
+    /// expansion budget do we try a bounded greedy best-first search. The
+    /// fallback is not optimal, but can find a usable corridor when A* spends
+    /// its budget exploring a broad frontier.
+    pub(crate) fn find_path_with_fallback(
+        &self,
+        start_area_id: u32,
+        goal_area_id: u32,
+        primary_expansion_limit: usize,
+        fallback_expansion_limit: usize,
+        avoided_edges: &[(u32, u32)],
+        route_preference: i8,
+    ) -> PathSearchResult {
+        match self.find_path_avoiding_edges_with_preference(
+            start_area_id,
+            goal_area_id,
+            primary_expansion_limit,
+            avoided_edges,
+            route_preference,
+        ) {
+            PathSearchResult::ExpansionLimit => self.find_greedy_best_first_path(
+                start_area_id,
+                goal_area_id,
+                fallback_expansion_limit,
+                avoided_edges,
+                route_preference,
+            ),
+            primary_result => primary_result,
+        }
+    }
+
+    fn find_greedy_best_first_path(
+        &self,
+        start_area_id: u32,
+        goal_area_id: u32,
+        max_expansions: usize,
+        avoided_edges: &[(u32, u32)],
+        route_preference: i8,
+    ) -> PathSearchResult {
+        let Some(&start) = self.area_index.get(&start_area_id) else {
+            return PathSearchResult::NotFound;
+        };
+        let Some(&goal) = self.area_index.get(&goal_area_id) else {
+            return PathSearchResult::NotFound;
+        };
+        if self.nodes[start].flags & NAV_AREA_BLOCKED != 0
+            || self.nodes[goal].flags & NAV_AREA_BLOCKED != 0
+        {
+            return PathSearchResult::NotFound;
+        }
+        if start == goal {
+            return PathSearchResult::Found(vec![start_area_id]);
+        }
+        if max_expansions == 0 {
+            return PathSearchResult::ExpansionLimit;
+        }
+
+        let start_center = self.nodes[start].center;
+        let goal_center = self.nodes[goal].center;
+        let route_dx = goal_center.x - start_center.x;
+        let route_dy = goal_center.y - start_center.y;
+        let route_length = (route_dx * route_dx + route_dy * route_dy).sqrt();
+        let route_preference = route_preference.clamp(-1, 1);
+
+        let mut open = BinaryHeap::new();
+        let mut g_scores = vec![f32::INFINITY; self.nodes.len()];
+        let mut parents = vec![None; self.nodes.len()];
+        let mut sequence = 0u64;
+        let mut expansions = 0usize;
+
+        g_scores[start] = 0.0;
+        open.push(OpenEntry {
+            area_index: start,
+            g_score: 0.0,
+            f_score: start_center.distance(goal_center),
+            sequence,
+        });
+
+        while let Some(current) = open.pop() {
+            if current.g_score > g_scores[current.area_index] + COST_EPSILON {
+                continue;
+            }
+            if current.area_index == goal {
+                let mut path = Vec::new();
+                let mut cursor = goal;
+                path.push(self.nodes[cursor].id);
+                while cursor != start {
+                    let Some(parent) = parents[cursor] else {
+                        return PathSearchResult::NotFound;
+                    };
+                    cursor = parent;
+                    path.push(self.nodes[cursor].id);
+                }
+                path.reverse();
+                return PathSearchResult::Found(path);
+            }
+            if expansions >= max_expansions {
+                return PathSearchResult::ExpansionLimit;
+            }
+            expansions += 1;
+
+            for edge in &self.nodes[current.area_index].edges {
+                let next = edge.to;
+                let transition = (
+                    self.nodes[current.area_index].id,
+                    self.nodes[next].id,
+                );
+                if avoided_edges.contains(&transition)
+                    || edge.flags
+                        & (NAV_CONNECTION_UNTRAVERSABLE_UP
+                            | NAV_CONNECTION_UNTRAVERSABLE_DROP) != 0
+                    || self.nodes[next].flags & NAV_AREA_BLOCKED != 0
+                    || (next != goal
+                        && self.nodes[next].flags & NAV_AREA_OBSTACLE_TOP != 0)
+                {
+                    continue;
+                }
+
+                let mut transition_cost = edge.traversal_cost;
+                if self.transition_requires_jump(transition.0, transition.1) {
+                    transition_cost *= NAV_JUMP_COST_MULTIPLIER;
+                }
+                let area_cost = if self.nodes[next].flags & NAV_AREA_AVOID != 0 {
+                    transition_cost * NAV_AVOID_COST_MULTIPLIER
+                } else {
+                    transition_cost
+                };
+                let side_penalty = if route_length > 1.0 && route_preference != 0 {
+                    let next_center = self.nodes[next].center;
+                    let cross_track = route_dx * (next_center.y - start_center.y)
+                        - route_dy * (next_center.x - start_center.x);
+                    let lateral_offset = cross_track / route_length;
+                    let prefers_opposite_side = (route_preference > 0
+                        && lateral_offset < -NAV_ROUTE_SIDE_DEAD_ZONE)
+                        || (route_preference < 0
+                            && lateral_offset > NAV_ROUTE_SIDE_DEAD_ZONE);
+                    if prefers_opposite_side {
+                        NAV_ROUTE_SIDE_PREFERENCE_PENALTY
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
+                let tentative_g = current.g_score + area_cost * side_penalty;
+                if tentative_g + COST_EPSILON >= g_scores[next] {
+                    continue;
+                }
+
+                parents[next] = Some(current.area_index);
+                g_scores[next] = tentative_g;
+                sequence = sequence.wrapping_add(1);
+                open.push(OpenEntry {
+                    area_index: next,
+                    g_score: tentative_g,
+                    // Unlike A*, accumulated route cost does not affect the
+                    // greedy fallback's queue priority.
+                    f_score: self.nodes[next].center.distance(goal_center),
+                    sequence,
+                });
+            }
+        }
         PathSearchResult::NotFound
     }
 }
@@ -1030,6 +1298,47 @@ mod tests {
             connection(30, 40, 3.0),
         ];
         NavGraph::from_snapshot(&areas, &connections).expect("valid test graph")
+    }
+
+    #[test]
+    fn navigation_v2_builds_inset_portals_and_advances_on_crossing() {
+        let mut start = area(10, 0, 1, 0.0, 0.0, 0);
+        let mut goal = area(20, 1, 0, 100.0, 0.0, 0);
+        start.half_width = 50.0;
+        start.half_depth = 50.0;
+        goal.half_width = 50.0;
+        goal.half_depth = 50.0;
+        let mut edge = connection(10, 20, 100.0);
+        edge.portal_center = SpawnAiVec3 { x: 50.0, y: 0.0, z: 0.0 };
+        let graph = NavGraph::from_snapshot(&[start, goal], &[edge])
+            .expect("valid two-area corridor");
+
+        let corridor = graph.build_route_corridor(&[10, 20])
+            .expect("Navigation V2 corridor");
+        assert_eq!(corridor.area_ids, vec![10, 20]);
+        assert_eq!(corridor.portals.len(), 1);
+
+        // A 100-unit opening receives the same 42-unit total inset as SPawn.
+        // Its safe half-width is therefore 8 units.
+        let mut follower = crate::navigation_v2::PortalFollower::new(corridor);
+        let target = follower.target(
+            SpawnAiVec3 { x: 0.0, y: 30.0, z: 0.0 },
+            SpawnAiVec3 { x: 100.0, y: 0.0, z: 0.0 },
+        );
+        assert!((target.x - 82.0).abs() < 0.01);
+        assert!((target.y - 8.0).abs() < 0.01);
+
+        assert_eq!(
+            follower.advance(SpawnAiVec3 { x: 70.0, y: 0.0, z: 0.0 }, None),
+            0
+        );
+        assert_eq!(follower.current_area_id(), 10);
+        assert_eq!(
+            follower.advance(SpawnAiVec3 { x: 80.0, y: 0.0, z: 0.0 }, None),
+            1
+        );
+        assert!(follower.is_complete());
+        assert_eq!(follower.current_area_id(), 20);
     }
 
     #[test]
@@ -1397,6 +1706,32 @@ mod tests {
     }
 
     #[test]
+    fn greedy_fallback_is_used_only_after_astar_hits_its_budget() {
+        let areas = [
+            area(10, 0, 1, 0.0, 0.0, 0),
+            area(20, 1, 1, 100.0, 0.0, 0),
+            area(30, 2, 1, 200.0, 0.0, 0),
+            area(40, 3, 0, 300.0, 0.0, 0),
+        ];
+        let connections = [
+            connection(10, 20, 100.0),
+            connection(20, 30, 100.0),
+            connection(30, 40, 100.0),
+        ];
+        let graph = NavGraph::from_snapshot(&areas, &connections)
+            .expect("valid fallback route graph");
+
+        assert_eq!(
+            graph.find_path_avoiding_edges_with_preference(10, 40, 1, &[], 0),
+            PathSearchResult::ExpansionLimit
+        );
+        assert_eq!(
+            graph.find_path_with_fallback(10, 40, 1, 8, &[], 0),
+            PathSearchResult::Found(vec![10, 20, 30, 40])
+        );
+    }
+
+    #[test]
     fn astar_can_exclude_a_stalled_transition_and_choose_an_alternative() {
         let areas = [
             area(10, 0, 2, 0.0, 0.0, 0),
@@ -1621,5 +1956,29 @@ mod tests {
             graph.find_path(10, 40, 0),
             PathSearchResult::ExpansionLimit
         );
+    }
+
+    #[test]
+    fn seeded_route_preference_selects_opposite_near_equal_corridors() {
+        let areas = [
+            area(10, 0, 2, 0.0, 0.0, 0),
+            area(20, 2, 1, 100.0, 64.0, 0),
+            area(30, 3, 1, 100.0, -64.0, 0),
+            area(40, 4, 0, 200.0, 0.0, 0),
+        ];
+        let connections = [
+            connection(10, 20, 120.0),
+            connection(10, 30, 120.0),
+            connection(20, 40, 120.0),
+            connection(30, 40, 120.0),
+        ];
+        let graph = NavGraph::from_snapshot(&areas, &connections)
+            .expect("valid symmetric two-lane graph");
+
+        let left = graph.find_path_avoiding_edges_with_preference(10, 40, 128, &[], 1);
+        let right = graph.find_path_avoiding_edges_with_preference(10, 40, 128, &[], -1);
+
+        assert_eq!(left, PathSearchResult::Found(vec![10, 20, 40]));
+        assert_eq!(right, PathSearchResult::Found(vec![10, 30, 40]));
     }
 }

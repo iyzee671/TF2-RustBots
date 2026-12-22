@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define SPAWN_AI_ABI_VERSION 2u
+#define SPAWN_AI_ABI_VERSION 3u
 #define SPAWN_AI_MAX_BOTS_PER_TICK 64u
 #define SPAWN_AI_MAX_PLAYERS 128u
 #define SPAWN_AI_MAX_NAV_AREAS 65536u
@@ -129,7 +129,9 @@ typedef struct SpawnAiWorldSnapshot {
 enum SpawnAiBotIntentFlags {
     SPAWN_AI_BOT_ENABLED = 1u << 0,
     SPAWN_AI_BOT_COMBAT_ACTIVE = 1u << 1,
-    SPAWN_AI_BOT_HOLD_POSITION = 1u << 2
+    SPAWN_AI_BOT_HOLD_POSITION = 1u << 2,
+    /* Opt in to the experimental portal-based Navigation V2 follower. */
+    SPAWN_AI_BOT_NAVIGATION_V2 = 1u << 3
 };
 
 typedef enum SpawnAiGoalKind {
@@ -198,6 +200,8 @@ typedef struct SpawnAiAction {
     float side_move;
     float up_move;
     SpawnAiVec3 view_angles;
+    /* World-space heading used for movement; independent from view_angles. */
+    float movement_yaw;
 } SpawnAiAction;
 
 typedef struct SpawnAiFrameOutput {

@@ -2,6 +2,7 @@
 
 mod abi;
 mod navigation;
+mod navigation_v2;
 
 use abi::{
     SpawnAiAction, SpawnAiBotInput, SpawnAiFrameInput, SpawnAiFrameOutput,
@@ -12,6 +13,7 @@ use abi::{
     STATUS_EXPANSION_LIMIT, STATUS_INTERNAL_ERROR, STATUS_INVALID_ARGUMENT,
     STATUS_INVALID_DATA, STATUS_NO_NAVIGATION, STATUS_NO_PATH,
     STATUS_OK, STATUS_POSITION_NOT_ON_NAV, SPAWN_AI_BOT_ENABLED,
+    SPAWN_AI_BOT_NAVIGATION_V2,
     SPAWN_AI_GOAL_NONE, SPAWN_AI_GOAL_POSITION, SPAWN_AI_PLAYER_ALIVE,
     SPAWN_AI_PLAYER_GROUNDED, SPAWN_AI_NAV_JUMP,
     SPAWN_AI_ACTION_SET_BUTTONS, SPAWN_AI_ACTION_SET_MOVEMENT,
@@ -33,12 +35,16 @@ use abi::{
     SPAWN_AI_DEBUG_NO_ALTERNATE_ROUTE,
 };
 use core::mem::size_of;
-use navigation::NavGraph;
+use navigation::{NavGraph, PathSearchResult};
+use navigation_v2::{
+    PortalFollower, ProgressStatus, ProgressTracker, RecoveryController, RecoveryDirective,
+};
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 const BOT_NAV_SNAP_DISTANCE: f32 = 512.0;
 const BOT_NAV_MAX_EXPANSIONS: usize = 8192;
+const BOT_NAV_FALLBACK_MAX_EXPANSIONS: usize = 8192;
 const BOT_NAV_MOVE_SPEED: f32 = 300.0;
 const BOT_NAV_GOAL_TOLERANCE: f32 = 36.0;
 const BOT_NAV_STUCK_TIMEOUT_SECONDS: f64 = 0.45;
@@ -46,6 +52,11 @@ const BOT_NAV_PROGRESS_DISTANCE: f32 = 16.0;
 const BOT_NAV_STUCK_JUMP_ATTEMPTS: u8 = 1;
 const BOT_NAV_JUMP_TRIGGER_DISTANCE: f32 = 64.0;
 const BOT_NAV_BUTTON_JUMP: u64 = 1 << 1;
+const BOT_NAV_V2_MAX_YAW_RATE: f32 = 540.0;
+const BOT_NAV_V2_TARGET_RESPONSE_SECONDS: f32 = 0.04;
+const BOT_NAV_V2_YAW_RESPONSE_SECONDS: f32 = 0.06;
+const BOT_NAV_V2_SPEED_ACCEL_RESPONSE_SECONDS: f32 = 0.16;
+const BOT_NAV_V2_SPEED_BRAKE_RESPONSE_SECONDS: f32 = 0.06;
 
 #[derive(Default)]
 struct BotNavigationState {
@@ -68,6 +79,26 @@ struct BotNavigationState {
     failed: bool,
     reached: bool,
     failure_reason: u32,
+    last_movement_yaw: Option<f32>,
+}
+
+#[derive(Default)]
+struct BotNavigationV2State {
+    user_id: u32,
+    has_goal: bool,
+    goal_position: abi::SpawnAiVec3,
+    goal_area_id: u32,
+    follower: Option<PortalFollower>,
+    progress: ProgressTracker,
+    recovery: RecoveryController,
+    next_route_retry_time: f64,
+    jump_attempted_transition: Option<(u32, u32)>,
+    last_transition: Option<(u32, u32)>,
+    reached: bool,
+    smoothed_target: Option<abi::SpawnAiVec3>,
+    smoothed_yaw: Option<f32>,
+    smoothed_speed_scale: Option<f32>,
+    last_steering_time: Option<f64>,
 }
 
 /// Opaque per-server AI context. Engine pointers and SourceMod handles must
@@ -79,6 +110,7 @@ pub struct SpawnAiContext {
     has_map_generation: bool,
     navigation: Option<NavGraph>,
     bot_navigation: HashMap<u32, BotNavigationState>,
+    bot_navigation_v2: HashMap<u32, BotNavigationV2State>,
 }
 
 impl SpawnAiContext {
@@ -89,6 +121,7 @@ impl SpawnAiContext {
             has_map_generation: false,
             navigation: None,
             bot_navigation: HashMap::new(),
+            bot_navigation_v2: HashMap::new(),
         }
     }
 
@@ -102,6 +135,7 @@ impl SpawnAiContext {
 
         if bot.goal_kind == SPAWN_AI_GOAL_NONE {
             self.bot_navigation.remove(&bot.entity_index);
+            self.bot_navigation_v2.remove(&bot.entity_index);
             return action;
         }
 
@@ -128,6 +162,18 @@ impl SpawnAiContext {
         let Some(graph) = self.navigation.as_ref() else {
             return action;
         };
+
+        if bot.flags & SPAWN_AI_BOT_NAVIGATION_V2 != 0 {
+            self.bot_navigation.remove(&bot.entity_index);
+            return action_for_bot_v2(
+                graph,
+                &mut self.bot_navigation_v2,
+                bot,
+                player,
+                game_time_seconds,
+            );
+        }
+        self.bot_navigation_v2.remove(&bot.entity_index);
 
         let state = self.bot_navigation.entry(bot.entity_index).or_default();
         let same_identity = state.user_id == bot.user_id;
@@ -368,11 +414,18 @@ impl SpawnAiContext {
         let yaw = if has_horizontal_target {
             dy.atan2(dx).to_degrees()
         } else {
-            player.eye_angles.y
+            state.last_movement_yaw.unwrap_or(player.eye_angles.y)
         };
+        let movement_yaw = normalize_yaw(yaw);
+        let previous_movement_yaw = state
+            .last_movement_yaw
+            .unwrap_or(player.eye_angles.y);
+        let speed_scale = turn_speed_scale(movement_yaw, previous_movement_yaw);
+        state.last_movement_yaw = Some(movement_yaw);
+
         action.flags = SPAWN_AI_ACTION_SET_MOVEMENT | SPAWN_AI_ACTION_SET_VIEW_ANGLES;
         action.forward_move = if has_horizontal_target {
-            BOT_NAV_MOVE_SPEED * turn_speed_scale(yaw, player.eye_angles.y)
+            BOT_NAV_MOVE_SPEED * speed_scale
         } else {
             0.0
         };
@@ -380,9 +433,10 @@ impl SpawnAiContext {
         action.up_move = 0.0;
         action.view_angles = abi::SpawnAiVec3 {
             x: player.eye_angles.x,
-            y: normalize_yaw(yaw),
+            y: movement_yaw,
             z: player.eye_angles.z,
         };
+        action.movement_yaw = movement_yaw;
 
         // A static navmesh can describe a portal as connected even when a
         // prop physically blocks the direct approach. Progress means getting
@@ -503,6 +557,7 @@ impl SpawnAiContext {
             self.has_map_generation = true;
             self.navigation = None;
             self.bot_navigation.clear();
+            self.bot_navigation_v2.clear();
         }
 
         if areas.is_empty() {
@@ -520,6 +575,385 @@ impl SpawnAiContext {
 
         Ok(())
     }
+}
+
+fn build_v2_follower(
+    graph: &NavGraph,
+    start_area_id: u32,
+    goal_area_id: u32,
+    avoided_edges: &[(u32, u32)],
+    user_id: u32,
+) -> Option<PortalFollower> {
+    let path = match graph.find_path_with_fallback(
+        start_area_id,
+        goal_area_id,
+        BOT_NAV_MAX_EXPANSIONS,
+        BOT_NAV_FALLBACK_MAX_EXPANSIONS,
+        avoided_edges,
+        route_preference_for_user(user_id),
+    ) {
+        PathSearchResult::Found(route) if !route.is_empty() => route,
+        PathSearchResult::Found(_)
+        | PathSearchResult::NotFound
+        | PathSearchResult::ExpansionLimit => return None,
+    };
+
+    graph
+        .build_route_corridor(&path)
+        .map(|corridor| {
+            PortalFollower::new(corridor)
+                .with_lane_preference(lane_preference_for_user(user_id))
+        })
+}
+
+fn action_for_bot_v2(
+    graph: &NavGraph,
+    states: &mut HashMap<u32, BotNavigationV2State>,
+    bot: &SpawnAiBotInput,
+    player: &SpawnAiPlayerSnapshot,
+    game_time_seconds: f64,
+) -> SpawnAiAction {
+    let mut action = stopped_action(bot.entity_index);
+    let state = states.entry(bot.entity_index).or_default();
+
+    let same_identity = state.user_id == bot.user_id;
+    let same_goal = state.has_goal
+        && distance_squared(state.goal_position, bot.goal_position) <= 1.0;
+    if !same_identity || !same_goal {
+        *state = BotNavigationV2State {
+            user_id: bot.user_id,
+            has_goal: true,
+            goal_position: bot.goal_position,
+            ..BotNavigationV2State::default()
+        };
+    }
+
+    if state.goal_area_id == 0 {
+        let Some(goal_area_id) = graph.find_nearest_area(
+            state.goal_position,
+            BOT_NAV_SNAP_DISTANCE,
+        ) else {
+            action.navigation_debug_reason = SPAWN_AI_DEBUG_GOAL_AREA_NOT_FOUND;
+            state.next_route_retry_time = game_time_seconds + 1.0;
+            return action;
+        };
+        state.goal_area_id = goal_area_id;
+    }
+
+    let Some(nearest_area_id) = graph.find_nearest_area(
+        player.origin,
+        BOT_NAV_SNAP_DISTANCE,
+    ) else {
+        action.navigation_debug_reason = SPAWN_AI_DEBUG_CURRENT_AREA_NOT_FOUND;
+        return action;
+    };
+
+    if state.follower.is_none() {
+        if game_time_seconds < state.next_route_retry_time {
+            action.navigation_debug_reason = SPAWN_AI_DEBUG_INITIAL_ROUTE_FAILED;
+            return action;
+        }
+
+        let Some(follower) = build_v2_follower(
+            graph,
+            nearest_area_id,
+            state.goal_area_id,
+            &[],
+            bot.user_id,
+        ) else {
+            state.next_route_retry_time = game_time_seconds + 1.0;
+            action.navigation_debug_reason = SPAWN_AI_DEBUG_INITIAL_ROUTE_FAILED;
+            return action;
+        };
+        state.follower = Some(follower);
+        state.progress.reset();
+        state.recovery.reset();
+        state.last_transition = None;
+        state.jump_attempted_transition = None;
+        state.next_route_retry_time = 0.0;
+    }
+
+    // Portal-plane crossing is the primary cursor. The nearest-area result is
+    // supplied only for vertical/degenerate portals and for detecting a bot
+    // that has been physically pushed well outside its active route corridor.
+    let mut advanced = 0usize;
+    {
+        let follower = state.follower.as_mut().expect("follower initialized");
+        advanced = follower.advance(player.origin, Some(nearest_area_id));
+    }
+    if advanced > 0 {
+        state.progress.reset();
+        state.recovery.reset();
+        state.last_transition = None;
+        state.jump_attempted_transition = None;
+        state.reached = false;
+    }
+
+    let route_departed = {
+        let follower = state.follower.as_ref().expect("follower initialized");
+        !follower.route_area_ids().contains(&nearest_area_id)
+            && graph
+                .area_distance(follower.current_area_id(), player.origin)
+                .unwrap_or(f32::INFINITY)
+                > 72.0
+    };
+    if route_departed && game_time_seconds >= state.next_route_retry_time {
+        if let Some(follower) = build_v2_follower(
+            graph,
+            nearest_area_id,
+            state.goal_area_id,
+            &[],
+            bot.user_id,
+        ) {
+            state.follower = Some(follower);
+            state.progress.reset();
+            state.recovery.reset();
+            state.last_transition = None;
+            state.jump_attempted_transition = None;
+            state.reached = false;
+            state.next_route_retry_time = 0.0;
+        } else {
+            // Do not permanently fail a route because a temporary push or a
+            // nearest-area misclassification made one replan unsuccessful.
+            state.next_route_retry_time = game_time_seconds + 1.0;
+        }
+    }
+
+    let (is_final_target, raw_target) = {
+        let follower = state.follower.as_ref().expect("follower initialized");
+        let is_final_target = follower.is_complete();
+        let target = if is_final_target {
+            graph
+                .route_lookahead_target(
+                    player.origin,
+                    follower.current_area_id(),
+                    follower.route_area_ids(),
+                    follower.route_area_ids().len(),
+                    state.goal_position,
+                )
+                .unwrap_or(state.goal_position)
+        } else {
+            follower.target(player.origin, state.goal_position)
+        };
+        (is_final_target, target)
+    };
+
+    // Arrival is measured against the projected goal, not a smoothed point
+    // that may still be catching up with the final waypoint.
+    let goal_dx = raw_target.x - player.origin.x;
+    let goal_dy = raw_target.y - player.origin.y;
+    let goal_dz = raw_target.z - player.origin.z;
+    let goal_horizontal_distance = (goal_dx * goal_dx + goal_dy * goal_dy).sqrt();
+
+    if is_final_target
+        && goal_horizontal_distance <= BOT_NAV_GOAL_TOLERANCE
+        && goal_dz.abs() <= 64.0
+    {
+        state.reached = true;
+        state.smoothed_target = None;
+        action.navigation_debug_reason = SPAWN_AI_DEBUG_GOAL_REACHED;
+        return action;
+    }
+
+    if state.reached {
+        if goal_horizontal_distance <= BOT_NAV_GOAL_TOLERANCE * 1.75
+            && goal_dz.abs() <= 96.0
+        {
+            action.navigation_debug_reason = SPAWN_AI_DEBUG_REACHED_HOLD;
+            return action;
+        }
+        state.reached = false;
+    }
+
+    let steering_dt = update_v2_steering_time(
+        &mut state.last_steering_time,
+        game_time_seconds,
+    );
+    let target = smooth_v2_target(state.smoothed_target, raw_target, steering_dt);
+    state.smoothed_target = Some(target);
+
+    let dx = target.x - player.origin.x;
+    let dy = target.y - player.origin.y;
+    let dz = target.z - player.origin.z;
+    let horizontal_distance = (dx * dx + dy * dy).sqrt();
+    let distance_to_target = (horizontal_distance * horizontal_distance + dz * dz).sqrt();
+
+    let has_horizontal_target = horizontal_distance > 0.5;
+    if !has_horizontal_target && dz.abs() <= 0.5 {
+        action.navigation_debug_reason = SPAWN_AI_DEBUG_TARGET_AT_POSITION;
+        return action;
+    }
+
+    let desired_yaw = if has_horizontal_target {
+        dy.atan2(dx).to_degrees()
+    } else {
+        player.eye_angles.y
+    };
+    // Speed and steering response follow the previous movement heading, not
+    // the view yaw. Combat may rotate the view independently without braking
+    // or redirecting the navmesh movement vector.
+    let initial_yaw = state.smoothed_yaw.unwrap_or(player.eye_angles.y);
+    let target_speed_scale = turn_speed_scale_v2(desired_yaw, initial_yaw);
+    let smoothed_yaw = smooth_v2_yaw(initial_yaw, desired_yaw, steering_dt);
+    let initial_speed_scale = state
+        .smoothed_speed_scale
+        .unwrap_or(target_speed_scale);
+    let speed_scale = smooth_v2_speed_scale(
+        initial_speed_scale,
+        target_speed_scale,
+        steering_dt,
+    );
+    state.smoothed_yaw = Some(smoothed_yaw);
+    state.smoothed_speed_scale = Some(speed_scale);
+
+    action.flags = SPAWN_AI_ACTION_SET_MOVEMENT | SPAWN_AI_ACTION_SET_VIEW_ANGLES;
+    action.forward_move = if has_horizontal_target {
+        BOT_NAV_MOVE_SPEED * speed_scale
+    } else {
+        0.0
+    };
+    action.side_move = 0.0;
+    action.up_move = 0.0;
+    action.view_angles = abi::SpawnAiVec3 {
+        x: player.eye_angles.x,
+        y: smoothed_yaw,
+        z: player.eye_angles.z,
+    };
+    action.movement_yaw = smoothed_yaw;
+
+    let active_transition = state
+        .follower
+        .as_ref()
+        .and_then(PortalFollower::active_transition);
+    if state.last_transition != active_transition {
+        state.last_transition = active_transition;
+        state.jump_attempted_transition = None;
+    }
+
+    if let Some(transition) = active_transition {
+        let progress_distance = state
+            .follower
+            .as_ref()
+            .and_then(|follower| follower.distance_to_target(player.origin))
+            .unwrap_or(distance_to_target);
+        match state.progress.observe(
+            game_time_seconds,
+            transition,
+            progress_distance,
+        ) {
+            ProgressStatus::Progressed => {
+                state.recovery.notify_progress(transition);
+            }
+            ProgressStatus::Stuck => {
+                let is_drop_down = graph.transition_is_drop_down(
+                    transition.0,
+                    transition.1,
+                );
+                match state.recovery.recover(
+                    game_time_seconds,
+                    transition,
+                    true,
+                    player.flags & SPAWN_AI_PLAYER_GROUNDED != 0,
+                    is_drop_down,
+                ) {
+                    RecoveryDirective::TryJump => {
+                        action.flags |= SPAWN_AI_ACTION_SET_BUTTONS;
+                        action.buttons_mask = BOT_NAV_BUTTON_JUMP;
+                        action.buttons = BOT_NAV_BUTTON_JUMP;
+                        action.navigation_debug_reason = SPAWN_AI_DEBUG_STUCK_JUMP;
+                        state.progress.reset();
+                        return action;
+                    }
+                    RecoveryDirective::ReplanWithTemporaryAvoidance { transition, .. } => {
+                        let reverse = (transition.1, transition.0);
+                        let avoided_edges = [transition, reverse];
+                        let current_area_id = state
+                            .follower
+                            .as_ref()
+                            .expect("follower initialized")
+                            .current_area_id();
+                        if let Some(alternate) = build_v2_follower(
+                            graph,
+                            current_area_id,
+                            state.goal_area_id,
+                            &avoided_edges,
+                            bot.user_id,
+                        ) {
+                            let old_route = state
+                                .follower
+                                .as_ref()
+                                .expect("follower initialized")
+                                .route_area_ids();
+                            if alternate.route_area_ids() != old_route {
+                                state.follower = Some(alternate);
+                                state.progress.reset();
+                                state.recovery.reset();
+                                state.last_transition = None;
+                                state.jump_attempted_transition = None;
+                                let mut replanned = stopped_action(bot.entity_index);
+                                replanned.navigation_debug_reason = SPAWN_AI_DEBUG_STUCK_REPLANNED;
+                                return replanned;
+                            }
+                        }
+                    }
+                    RecoveryDirective::RetryOriginalRoute { transition: _ } => {
+                        let current_area_id = state
+                            .follower
+                            .as_ref()
+                            .expect("follower initialized")
+                            .current_area_id();
+                        if let Some(retried) = build_v2_follower(
+                            graph,
+                            current_area_id,
+                            state.goal_area_id,
+                            &[],
+                            bot.user_id,
+                        ) {
+                            state.follower = Some(retried);
+                            state.progress.reset();
+                            state.recovery.reset();
+                            state.last_transition = None;
+                            state.jump_attempted_transition = None;
+                            let mut replanned = stopped_action(bot.entity_index);
+                            replanned.navigation_debug_reason = SPAWN_AI_DEBUG_STUCK_REPLANNED;
+                            return replanned;
+                        }
+                        state.next_route_retry_time = game_time_seconds + 1.0;
+                    }
+                    RecoveryDirective::None
+                    | RecoveryDirective::WaitForGrounded
+                    | RecoveryDirective::WaitForTemporaryAvoidance { .. } => {}
+                }
+            }
+            ProgressStatus::Tracking
+            | ProgressStatus::Waiting
+            | ProgressStatus::Stalled => {}
+        }
+
+        // Explicit NAV_MESH_JUMP annotations remain traversal hints. Pulse
+        // the jump button once when grounded and near the exact active portal.
+        if graph.transition_requires_jump(transition.0, transition.1)
+            && state.jump_attempted_transition != Some(transition)
+            && player.flags & SPAWN_AI_PLAYER_GROUNDED != 0
+        {
+            if let Some(portal) =
+                graph.transition_portal_center(transition.0, transition.1)
+            {
+                let portal_dx = portal.x - player.origin.x;
+                let portal_dy = portal.y - player.origin.y;
+                let portal_distance = (portal_dx * portal_dx + portal_dy * portal_dy).sqrt();
+                if portal_distance <= BOT_NAV_JUMP_TRIGGER_DISTANCE {
+                    action.flags |= SPAWN_AI_ACTION_SET_BUTTONS;
+                    action.buttons_mask = BOT_NAV_BUTTON_JUMP;
+                    action.buttons = BOT_NAV_BUTTON_JUMP;
+                    state.jump_attempted_transition = Some(transition);
+                }
+            }
+        }
+    }
+
+    action.navigation_debug_reason = SPAWN_AI_DEBUG_MOVING;
+    action
 }
 
 fn stopped_action(entity_index: u32) -> SpawnAiAction {
@@ -548,6 +982,65 @@ fn horizontal_distance_squared(a: abi::SpawnAiVec3, b: abi::SpawnAiVec3) -> f32 
     dx * dx + dy * dy
 }
 
+fn route_preference_for_user(user_id: u32) -> i8 {
+    match user_id.saturating_sub(1) % 3 {
+        0 => -1,
+        1 => 0,
+        _ => 1,
+    }
+}
+
+fn lane_preference_for_user(user_id: u32) -> f32 {
+    match user_id.saturating_sub(1) % 3 {
+        0 => 0.30,
+        1 => 0.50,
+        _ => 0.70,
+    }
+}
+
+fn update_v2_steering_time(last_time: &mut Option<f64>, now: f64) -> f32 {
+    let delta = (*last_time)
+        .map(|previous| now - previous)
+        .filter(|delta| delta.is_finite() && *delta > 0.0 && *delta <= 0.25)
+        .unwrap_or(1.0 / 66.0);
+    *last_time = Some(now);
+    delta.clamp(1.0 / 240.0, 0.05) as f32
+}
+
+fn smooth_v2_target(
+    current: Option<abi::SpawnAiVec3>,
+    target: abi::SpawnAiVec3,
+    delta_time: f32,
+) -> abi::SpawnAiVec3 {
+    let Some(current) = current else {
+        return target;
+    };
+    let alpha = 1.0 - (-delta_time / BOT_NAV_V2_TARGET_RESPONSE_SECONDS).exp();
+    abi::SpawnAiVec3 {
+        x: current.x + (target.x - current.x) * alpha,
+        y: current.y + (target.y - current.y) * alpha,
+        z: current.z + (target.z - current.z) * alpha,
+    }
+}
+
+fn smooth_v2_yaw(current: f32, target: f32, delta_time: f32) -> f32 {
+    let difference = normalize_yaw(target - current);
+    let alpha = 1.0 - (-delta_time / BOT_NAV_V2_YAW_RESPONSE_SECONDS).exp();
+    let desired_step = difference * alpha;
+    let maximum_step = BOT_NAV_V2_MAX_YAW_RATE * delta_time;
+    normalize_yaw(current + desired_step.clamp(-maximum_step, maximum_step))
+}
+
+fn smooth_v2_speed_scale(current: f32, target: f32, delta_time: f32) -> f32 {
+    let response = if target < current {
+        BOT_NAV_V2_SPEED_BRAKE_RESPONSE_SECONDS
+    } else {
+        BOT_NAV_V2_SPEED_ACCEL_RESPONSE_SECONDS
+    };
+    let alpha = 1.0 - (-delta_time / response).exp();
+    current + (target - current) * alpha
+}
+
 fn turn_speed_scale(target_yaw: f32, current_yaw: f32) -> f32 {
     let turn_delta = normalize_yaw(target_yaw - current_yaw).abs();
     if turn_delta >= 100.0 {
@@ -556,6 +1049,19 @@ fn turn_speed_scale(target_yaw: f32, current_yaw: f32) -> f32 {
         0.73
     } else {
         1.0
+    }
+}
+
+fn turn_speed_scale_v2(target_yaw: f32, current_yaw: f32) -> f32 {
+    let turn_delta = normalize_yaw(target_yaw - current_yaw).abs();
+    if turn_delta <= 10.0 {
+        1.0
+    } else if turn_delta <= 45.0 {
+        1.0 - ((turn_delta - 10.0) / 35.0) * 0.30
+    } else if turn_delta <= 90.0 {
+        0.70 - ((turn_delta - 45.0) / 45.0) * 0.35
+    } else {
+        0.35
     }
 }
 
@@ -574,11 +1080,13 @@ fn rebuild_bot_route(
     state: &mut BotNavigationState,
     start_area_id: u32,
 ) -> bool {
-    match graph.find_path_avoiding_edges(
+    match graph.find_path_with_fallback(
         start_area_id,
         state.goal_area_id,
         BOT_NAV_MAX_EXPANSIONS,
+        BOT_NAV_FALLBACK_MAX_EXPANSIONS,
         &state.avoided_edges,
+        0,
     ) {
         navigation::PathSearchResult::Found(route) if !route.is_empty() => {
             state.route = route;
@@ -1030,7 +1538,7 @@ mod tests {
 
     #[test]
     fn abi_version_is_expected() {
-        assert_eq!(spawn_ai_get_abi_version(), 2);
+        assert_eq!(spawn_ai_get_abi_version(), 3);
     }
 
     #[test]
@@ -1040,7 +1548,7 @@ mod tests {
         assert_eq!(size_of::<SpawnAiNavAreaSnapshot>(), 40);
         assert_eq!(size_of::<SpawnAiNavConnectionSnapshot>(), 32);
         assert_eq!(size_of::<abi::SpawnAiBotInput>(), 48);
-        assert_eq!(size_of::<SpawnAiAction>(), 64);
+        assert_eq!(size_of::<SpawnAiAction>(), 72);
     }
 
     #[test]
@@ -1297,6 +1805,65 @@ mod tests {
         assert_eq!(arrived_action.flags, SPAWN_AI_ACTION_SET_MOVEMENT);
         assert_eq!(arrived_action.forward_move, 0.0);
         assert_eq!(arrived_action.side_move, 0.0);
+    }
+
+    #[test]
+    fn v2_bot_advances_on_portal_crossing_and_reaches_projected_goal() {
+        let mut context = navigation_test_context();
+        let mut bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        bot.flags |= SPAWN_AI_BOT_NAVIGATION_V2;
+
+        let start = navigation_test_player(0.0, 77);
+        let first = context.action_for_bot(&bot, Some(&start), 1.0);
+        assert!(first.forward_move > 0.0);
+        assert_eq!(first.navigation_debug_reason, SPAWN_AI_DEBUG_MOVING);
+        assert!(!context.bot_navigation.contains_key(&2));
+        assert_eq!(
+            context.bot_navigation_v2.get(&2).unwrap()
+                .follower.as_ref().unwrap().current_area_id(),
+            10
+        );
+
+        // The first portal is centred at x=50. Crossing more than 24 units
+        // through its plane advances the explicit V2 route cursor.
+        let first_crossing = navigation_test_player(80.0, 77);
+        let second = context.action_for_bot(&bot, Some(&first_crossing), 1.1);
+        assert!(second.forward_move > 0.0);
+        assert_eq!(
+            context.bot_navigation_v2.get(&2).unwrap()
+                .follower.as_ref().unwrap().current_area_id(),
+            20
+        );
+
+        // The second portal is centred at x=150. Once crossed, V2 uses the
+        // same reachable-goal projection as the existing graph follower.
+        let second_crossing = navigation_test_player(180.0, 77);
+        let arrived = context.action_for_bot(&bot, Some(&second_crossing), 1.2);
+        assert_eq!(arrived.navigation_debug_reason, SPAWN_AI_DEBUG_GOAL_REACHED);
+        assert_eq!(arrived.forward_move, 0.0);
+        assert!(context.bot_navigation_v2.get(&2).unwrap()
+            .follower.as_ref().unwrap().is_complete());
+    }
+
+    #[test]
+    fn navigation_mode_switch_clears_the_other_followers_state() {
+        let mut context = navigation_test_context();
+        let mut bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        let player = navigation_test_player(0.0, 77);
+
+        context.action_for_bot(&bot, Some(&player), 1.0);
+        assert!(context.bot_navigation.contains_key(&2));
+        assert!(!context.bot_navigation_v2.contains_key(&2));
+
+        bot.flags |= SPAWN_AI_BOT_NAVIGATION_V2;
+        context.action_for_bot(&bot, Some(&player), 1.1);
+        assert!(!context.bot_navigation.contains_key(&2));
+        assert!(context.bot_navigation_v2.contains_key(&2));
+
+        bot.flags &= !SPAWN_AI_BOT_NAVIGATION_V2;
+        context.action_for_bot(&bot, Some(&player), 1.2);
+        assert!(context.bot_navigation.contains_key(&2));
+        assert!(!context.bot_navigation_v2.contains_key(&2));
     }
 
     fn navigation_detour_context() -> SpawnAiContext {
@@ -1854,5 +2421,70 @@ mod tests {
         assert!(result.is_err());
         assert!(context.navigation.is_none());
         assert_eq!(world.nav_area_count, 1);
+    }
+
+    #[test]
+    fn v2_corner_speed_scale_brakes_monotonically_for_sharper_turns() {
+        let straight = turn_speed_scale_v2(10.0, 0.0);
+        let moderate = turn_speed_scale_v2(45.0, 0.0);
+        let sharp = turn_speed_scale_v2(90.0, 0.0);
+        let reversal = turn_speed_scale_v2(135.0, 0.0);
+
+        assert_eq!(straight, 1.0);
+        assert!(moderate < straight);
+        assert!(sharp < moderate);
+        assert!(reversal <= sharp);
+        assert!(reversal >= 0.35);
+    }
+
+    #[test]
+    fn v2_heading_smoothing_rate_limits_large_turns_and_wraps_short_way() {
+        let turned = smooth_v2_yaw(90.0, 0.0, 1.0 / 66.0);
+        assert!(turned < 90.0);
+        assert!(turned > 80.0);
+
+        let wrapped = smooth_v2_yaw(179.0, -179.0, 1.0 / 66.0);
+        let wrap_delta = normalize_yaw(wrapped - 179.0);
+        assert!(wrap_delta > 0.0);
+        assert!(wrap_delta < 2.0);
+    }
+
+    #[test]
+    fn v2_steering_target_interpolates_waypoint_changes() {
+        let start = abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let target = abi::SpawnAiVec3 { x: 100.0, y: 50.0, z: 0.0 };
+        let first = smooth_v2_target(None, start, 1.0 / 66.0);
+        let second = smooth_v2_target(Some(first), target, 1.0 / 66.0);
+        assert!(second.x > 0.0 && second.x < target.x);
+        assert!(second.y > 0.0 && second.y < target.y);
+    }
+
+    #[test]
+    fn v2_bots_receive_stable_distinct_route_and_lane_preferences() {
+        assert_eq!(route_preference_for_user(3), 1);
+        assert_eq!(route_preference_for_user(4), -1);
+        assert_eq!(route_preference_for_user(5), 0);
+        assert_eq!(lane_preference_for_user(3), 0.70);
+        assert_eq!(lane_preference_for_user(4), 0.30);
+        assert_eq!(lane_preference_for_user(5), 0.50);
+    }
+
+    #[test]
+    fn v2_runtime_turns_gradually_instead_of_snapping_to_target_yaw() {
+        let mut context = navigation_test_context();
+        let mut bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        bot.flags |= SPAWN_AI_BOT_NAVIGATION_V2;
+
+        let mut first_player = navigation_test_player(0.0, 77);
+        first_player.eye_angles.y = 90.0;
+        let first = context.action_for_bot(&bot, Some(&first_player), 1.0);
+        assert!(first.view_angles.y < 90.0);
+        assert!(first.view_angles.y > 80.0);
+
+        let mut second_player = navigation_test_player(0.0, 77);
+        second_player.eye_angles.y = first.view_angles.y;
+        let second = context.action_for_bot(&bot, Some(&second_player), 1.015);
+        assert!(second.view_angles.y < first.view_angles.y);
+        assert!(second.view_angles.y > 0.0);
     }
 }

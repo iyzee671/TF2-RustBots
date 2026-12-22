@@ -6,15 +6,13 @@
 #include <tf2_rustbots>
 
 #define TF2RB_MAX_MANAGED_BOTS 64
-#define TF2RB_DEFAULT_TEAM TFTeam_Red
-#define TF2RB_DEFAULT_CLASS TFClass_Scout
 
 public Plugin myinfo =
 {
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.22.0",
+    version = "0.28.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -29,20 +27,44 @@ ConVar g_hAutoWander;
 ConVar g_hLocalAvoidance;
 ConVar g_hVisualizePaths;
 ConVar g_hDebugDiagnostics;
+ConVar g_hNavigationV2;
+ConVar g_hAutoCapturePoint;
+ConVar g_hCombat;
 int g_PathBeamSprite = 0;
 float g_DiagnosticNextPrint[MAXPLAYERS + 1];
 float g_DiagnosticPreviousOrigin[MAXPLAYERS + 1][3];
 bool g_DiagnosticHasPreviousOrigin[MAXPLAYERS + 1];
 float g_LocalSteeringLastCheck[MAXPLAYERS + 1];
+float g_LocalSteeringLastUpdateTime[MAXPLAYERS + 1];
 float g_LocalSteeringYawOffset[MAXPLAYERS + 1];
+float g_LocalSteeringTargetYawOffset[MAXPLAYERS + 1];
 int g_LocalSteeringState[MAXPLAYERS + 1];
 bool g_WanderGoalActive[MAXPLAYERS + 1];
 bool g_WanderManualOverride[MAXPLAYERS + 1];
 bool g_BotGoalActive[MAXPLAYERS + 1];
 float g_BotGoal[MAXPLAYERS + 1][3];
+bool g_ManualGoalOverride[MAXPLAYERS + 1];
+bool g_ObjectiveGoalActive[MAXPLAYERS + 1];
+int g_ObjectivePointEntity[MAXPLAYERS + 1];
+bool g_ObjectiveFailureLogged[MAXPLAYERS + 1];
 float g_WanderGoal[MAXPLAYERS + 1][3];
 float g_WanderLastOrigin[MAXPLAYERS + 1][3];
 float g_WanderLastProgressTime[MAXPLAYERS + 1];
+int g_CombatTarget[MAXPLAYERS + 1];
+float g_CombatNextScanTime[MAXPLAYERS + 1];
+float g_CombatLastUpdateTime[MAXPLAYERS + 1];
+float g_CombatAimYaw[MAXPLAYERS + 1];
+float g_CombatAimPitch[MAXPLAYERS + 1];
+bool g_CombatHasAimState[MAXPLAYERS + 1];
+
+#define TF2RB_OBJECTIVE_UPDATE_INTERVAL 1.0
+#define TF2RB_COMBAT_SCAN_INTERVAL 0.20
+#define TF2RB_COMBAT_MAX_DISTANCE 1800.0
+#define TF2RB_COMBAT_CHEST_OFFSET 48.0
+#define TF2RB_COMBAT_YAW_RATE 300.0
+#define TF2RB_COMBAT_PITCH_RATE 220.0
+#define TF2RB_COMBAT_FIRE_TOLERANCE 3.0
+#define TF2RB_OBJECTIVE_GOAL_EPSILON 32.0
 
 #define TF2RB_WANDER_MIN_DISTANCE 384.0
 #define TF2RB_WANDER_MAX_DISTANCE 4096.0
@@ -113,12 +135,42 @@ public void OnPluginStart()
         0.0,
         true,
         1.0);
+    g_hNavigationV2 = CreateConVar(
+        "sm_rustbots_navigation_v2",
+        "1",
+        "Use the Rust Navigation V2 portal follower for all managed bots (default on; set to 0 for the V1 fallback).",
+        FCVAR_NOTIFY,
+        true,
+        0.0,
+        true,
+        1.0);
+    HookConVarChange(g_hNavigationV2, OnNavigationV2Changed);
+    g_hAutoCapturePoint = CreateConVar(
+        "sm_rustbots_capture_point",
+        "0",
+        "When enabled, managed bots automatically move toward the nearest unlocked TF2 control point.",
+        FCVAR_NOTIFY,
+        true,
+        0.0,
+        true,
+        1.0);
+    HookConVarChange(g_hAutoCapturePoint, OnCapturePointChanged);
+    g_hCombat = CreateConVar(
+        "sm_rustbots_combat",
+        "1",
+        "Enable basic nearest-visible-enemy aiming and primary fire for managed bots.",
+        FCVAR_NOTIFY,
+        true,
+        0.0,
+        true,
+        1.0);
 
     CreateTimer(1.0, Timer_AutoWander, _, TIMER_REPEAT);
+    CreateTimer(TF2RB_OBJECTIVE_UPDATE_INTERVAL, Timer_AutoCapturePoint, _, TIMER_REPEAT);
     CreateTimer(TF2RB_PATH_VISUALIZE_INTERVAL, Timer_VisualizeBotPaths, _, TIMER_REPEAT);
 
     PrintToServer(
-        "[TF2-RustBots] Stage 4G ready; ABI %d. Use sm_rustbots_add, sm_rustbots_goto or sm_rustbots_wander.",
+        "[TF2-RustBots] Stage 4Q ready; ABI %d. Use sm_rustbots_add, sm_rustbots_capture_point, sm_rustbots_goto or sm_rustbots_wander. Navigation V2 is enabled by default; set sm_rustbots_navigation_v2 0 for V1.",
         TF2RustBots_GetAbiVersion());
 }
 
@@ -228,8 +280,10 @@ public void Frame_InitializeBot(any userId)
         return;
     }
 
-    ChangeClientTeam(bot, TF2RB_DEFAULT_TEAM);
-    TF2_SetPlayerClass(bot, TF2RB_DEFAULT_CLASS, false, true);
+    int botTeam = ChooseBalancedTeam();
+    TFClassType botClass = view_as<TFClassType>(GetRandomInt(1, 9));
+    ChangeClientTeam(bot, botTeam);
+    TF2_SetPlayerClass(bot, botClass, false, true);
     TF2_RespawnPlayer(bot);
 
     if (!TF2RustBots_RegisterBot(bot))
@@ -249,10 +303,38 @@ public void Frame_InitializeBot(any userId)
     g_WanderGoalActive[bot] = false;
     g_WanderManualOverride[bot] = false;
     g_BotGoalActive[bot] = false;
+    g_ManualGoalOverride[bot] = false;
+    g_ObjectiveGoalActive[bot] = false;
+    g_ObjectivePointEntity[bot] = -1;
+    g_ObjectiveFailureLogged[bot] = false;
 
+    char teamName[8];
+    if (botTeam == 2)
+    {
+        strcopy(teamName, sizeof(teamName), "RED");
+    }
+    else
+    {
+        strcopy(teamName, sizeof(teamName), "BLU");
+    }
     PrintToServer(
-        "[TF2-RustBots] Managed bot ready: %N (client %d, userid %d).",
-        bot, bot, userId);
+        "[TF2-RustBots] Managed bot ready: %N (client %d, userid %d, team %s, class %d).",
+        bot, bot, userId, teamName, view_as<int>(botClass));
+}
+
+int ChooseBalancedTeam()
+{
+    int redCount = GetTeamClientCount(2);
+    int blueCount = GetTeamClientCount(3);
+    if (redCount < blueCount)
+    {
+        return 2;
+    }
+    if (blueCount < redCount)
+    {
+        return 3;
+    }
+    return GetRandomInt(0, 1) == 0 ? 2 : 3;
 }
 
 public Action Command_RemoveBots(int client, int args)
@@ -409,7 +491,7 @@ public Action Command_FindPath(int client, int args)
             }
 
             ReplyToCommand(client,
-                "[TF2-RustBots]   edge %d -> %d: deltaZ=%+.1f (%s, flags=%d)",
+                "[TF2-RustBots]   edge %d -> %d: deltaZ=%.1f (%s, flags=%d)",
                 pathAreaIds[index],
                 pathAreaIds[index + 1],
                 heightChange,
@@ -498,6 +580,9 @@ public Action Command_Goto(int client, int args)
     g_WanderManualOverride[bot] = true;
     g_WanderGoalActive[bot] = false;
     g_BotGoalActive[bot] = true;
+    g_ManualGoalOverride[bot] = true;
+    g_ObjectiveGoalActive[bot] = false;
+    g_ObjectivePointEntity[bot] = -1;
     for (int axis = 0; axis < 3; axis++)
     {
         g_BotGoal[bot][axis] = goal[axis];
@@ -532,6 +617,9 @@ public Action Command_Stop(int client, int args)
     g_WanderManualOverride[bot] = true;
     g_WanderGoalActive[bot] = false;
     g_BotGoalActive[bot] = false;
+    g_ManualGoalOverride[bot] = true;
+    g_ObjectiveGoalActive[bot] = false;
+    g_ObjectivePointEntity[bot] = -1;
     ReplyToCommand(client,
         "[TF2-RustBots] Cleared destination for %N; movement will stop on its next command tick.",
         bot);
@@ -563,6 +651,7 @@ public Action OnPlayerRunCmd(
     float sideMove = 0.0;
     float upMove = 0.0;
     float desiredYaw = 0.0;
+    float movementYaw = 0.0;
     int buttonMask = 0;
     int buttonValues = 0;
     int actionFlags = 0;
@@ -574,10 +663,12 @@ public Action OnPlayerRunCmd(
         isGrounded,
         GetGameTickCount(),
         GetGameTime(),
+        g_hNavigationV2 != null && g_hNavigationV2.BoolValue,
         forwardMove,
         sideMove,
         upMove,
         desiredYaw,
+        movementYaw,
         buttonMask,
         buttonValues,
         actionFlags,
@@ -590,22 +681,40 @@ public Action OnPlayerRunCmd(
             commandAngles[1] = desiredYaw;
         }
 
+        // Combat may change the view angles. Movement is converted afterwards
+        // so the navmesh heading remains independent from where the bot looks.
+        ApplyBasicCombat(client, buttons, commandAngles);
+
         if ((actionFlags & TF2RB_ACTION_SET_MOVEMENT) != 0)
         {
             commandMove[0] = forwardMove;
             commandMove[1] = sideMove;
             commandMove[2] = upMove;
 
-            // Rust still owns the navmesh route and desired heading. This
-            // short-range hull sweep only biases that heading when the actual
-            // player collision hull cannot safely follow it.
-            if ((actionFlags & TF2RB_ACTION_SET_VIEW_ANGLES) != 0
-                && forwardMove > 0.0
-                && (buttonValues & IN_JUMP) == 0)
+            float movementMagnitudeSquared =
+                commandMove[0] * commandMove[0] + commandMove[1] * commandMove[1];
+            if (movementMagnitudeSquared > 0.25)
             {
-                ApplyLocalHullSteering(client, desiredYaw, commandAngles[1], commandMove[0]);
+                if ((buttonValues & IN_JUMP) == 0)
+                {
+                    ApplyLocalHullSteering(
+                        client,
+                        movementYaw,
+                        commandAngles[1],
+                        commandMove[0],
+                        commandMove[1]);
+                }
+                else
+                {
+                    ResetLocalSteering(client);
+                    ConvertMovementYawToCommand(
+                        movementYaw,
+                        commandAngles[1],
+                        commandMove[0],
+                        commandMove[1]);
+                }
             }
-            else if (forwardMove <= 0.0)
+            else
             {
                 ResetLocalSteering(client);
             }
@@ -652,6 +761,7 @@ public Action OnPlayerRunCmd(
         sideMove,
         upMove,
         desiredYaw,
+        movementYaw,
         actionFlags,
         buttonMask,
         buttonValues,
@@ -663,6 +773,260 @@ public Action OnPlayerRunCmd(
     // Rust applies the navmesh plan and jump pulses. The command hook adds
     // only a throttled hull-trace correction for immediate collision safety.
     return Plugin_Continue;
+}
+
+float ClampCombatValue(float value, float minimum, float maximum)
+{
+    if (value < minimum)
+    {
+        return minimum;
+    }
+    if (value > maximum)
+    {
+        return maximum;
+    }
+    return value;
+}
+
+bool IsValidCombatTarget(int client, int target)
+{
+    if (target <= 0
+        || target > MaxClients
+        || target == client
+        || !IsClientInGame(target)
+        || !IsPlayerAlive(target))
+    {
+        return false;
+    }
+
+    int ownTeam = GetClientTeam(client);
+    int targetTeam = GetClientTeam(target);
+    return (ownTeam == 2 || ownTeam == 3)
+        && (targetTeam == 2 || targetTeam == 3)
+        && targetTeam != ownTeam;
+}
+
+void GetCombatAimPosition(int target, float position[3])
+{
+    GetClientAbsOrigin(target, position);
+    position[2] += TF2RB_COMBAT_CHEST_OFFSET;
+}
+
+bool IsCombatTargetVisible(
+    int client,
+    int target,
+    const float eyePosition[3],
+    const float targetPosition[3])
+{
+    Handle trace = TR_TraceRayFilterEx(
+        eyePosition,
+        targetPosition,
+        MASK_SHOT,
+        RayType_EndPoint,
+        TraceFilter_BotCombat,
+        client);
+    if (trace == INVALID_HANDLE)
+    {
+        return false;
+    }
+
+    bool didHit = TR_DidHit(trace);
+    int hitEntity = TR_GetEntityIndex(trace);
+    delete trace;
+    return !didHit || hitEntity == target;
+}
+
+public bool TraceFilter_BotCombat(int entity, int contentsMask, any data)
+{
+    return entity != data;
+}
+
+int FindNearestVisibleCombatTarget(
+    int client,
+    float eyePosition[3],
+    float &bestDistanceSquared)
+{
+    GetClientEyePosition(client, eyePosition);
+    bestDistanceSquared = TF2RB_COMBAT_MAX_DISTANCE * TF2RB_COMBAT_MAX_DISTANCE;
+    int bestTarget = -1;
+
+    for (int target = 1; target <= MaxClients; target++)
+    {
+        if (!IsValidCombatTarget(client, target))
+        {
+            continue;
+        }
+
+        float targetPosition[3];
+        GetCombatAimPosition(target, targetPosition);
+        float dx = targetPosition[0] - eyePosition[0];
+        float dy = targetPosition[1] - eyePosition[1];
+        float dz = targetPosition[2] - eyePosition[2];
+        float distanceSquared = dx * dx + dy * dy + dz * dz;
+        if (distanceSquared >= bestDistanceSquared)
+        {
+            continue;
+        }
+
+        if (!IsCombatTargetVisible(client, target, eyePosition, targetPosition))
+        {
+            continue;
+        }
+
+        bestDistanceSquared = distanceSquared;
+        bestTarget = target;
+    }
+
+    return bestTarget;
+}
+
+void RecenterCombatPitch(int client, float commandAngles[3])
+{
+    float now = GetGameTime();
+    float deltaTime = 1.0 / 66.0;
+    if (g_CombatLastUpdateTime[client] > 0.0)
+    {
+        deltaTime = now - g_CombatLastUpdateTime[client];
+        deltaTime = ClampCombatValue(deltaTime, 0.001, 0.05);
+    }
+    g_CombatLastUpdateTime[client] = now;
+
+    float maximumPitchStep = TF2RB_COMBAT_PITCH_RATE * deltaTime;
+    if (commandAngles[0] > maximumPitchStep)
+    {
+        commandAngles[0] -= maximumPitchStep;
+    }
+    else if (commandAngles[0] < -maximumPitchStep)
+    {
+        commandAngles[0] += maximumPitchStep;
+    }
+    else
+    {
+        commandAngles[0] = 0.0;
+    }
+}
+
+void ApplyBasicCombat(int client, int &buttons, float commandAngles[3])
+{
+    // Do not let a previous command leave primary fire latched.
+    buttons &= ~IN_ATTACK;
+
+    if (g_hCombat == null
+        || !g_hCombat.BoolValue
+        || !IsPlayerAlive(client)
+        || (GetClientTeam(client) != 2 && GetClientTeam(client) != 3))
+    {
+        g_CombatTarget[client] = -1;
+        g_CombatHasAimState[client] = false;
+        RecenterCombatPitch(client, commandAngles);
+        return;
+    }
+
+    float now = GetGameTime();
+    if (now >= g_CombatNextScanTime[client])
+    {
+        float eyePosition[3];
+        float bestDistanceSquared = 0.0;
+        int previousTarget = g_CombatTarget[client];
+        int target = FindNearestVisibleCombatTarget(
+            client,
+            eyePosition,
+            bestDistanceSquared);
+
+        // A small 15% lock preference prevents equal-distance targets from
+        // making the bot flick rapidly between players.
+        if (IsValidCombatTarget(client, previousTarget))
+        {
+            float previousPosition[3];
+            GetCombatAimPosition(previousTarget, previousPosition);
+            float dx = previousPosition[0] - eyePosition[0];
+            float dy = previousPosition[1] - eyePosition[1];
+            float dz = previousPosition[2] - eyePosition[2];
+            float previousDistanceSquared = dx * dx + dy * dy + dz * dz;
+            if (previousDistanceSquared
+                < TF2RB_COMBAT_MAX_DISTANCE * TF2RB_COMBAT_MAX_DISTANCE
+                && previousDistanceSquared <= bestDistanceSquared * 1.15
+                && IsCombatTargetVisible(
+                    client,
+                    previousTarget,
+                    eyePosition,
+                    previousPosition))
+            {
+                target = previousTarget;
+            }
+        }
+
+        if (target != previousTarget)
+        {
+            g_CombatHasAimState[client] = false;
+        }
+        g_CombatTarget[client] = target;
+        g_CombatNextScanTime[client] = now + TF2RB_COMBAT_SCAN_INTERVAL;
+    }
+
+    int target = g_CombatTarget[client];
+    if (!IsValidCombatTarget(client, target))
+    {
+        g_CombatTarget[client] = -1;
+        g_CombatHasAimState[client] = false;
+        RecenterCombatPitch(client, commandAngles);
+        return;
+    }
+
+    float eyePosition[3];
+    float targetPosition[3];
+    GetClientEyePosition(client, eyePosition);
+    GetCombatAimPosition(target, targetPosition);
+
+    float dx = targetPosition[0] - eyePosition[0];
+    float dy = targetPosition[1] - eyePosition[1];
+    float dz = targetPosition[2] - eyePosition[2];
+    float horizontalDistance = SquareRoot(dx * dx + dy * dy);
+    if (horizontalDistance < 0.1)
+    {
+        return;
+    }
+
+    float targetYaw = ArcTangent2(dy, dx) * 57.2957795;
+    float targetPitch = -ArcTangent2(dz, horizontalDistance) * 57.2957795;
+    targetPitch = ClampCombatValue(targetPitch, -89.0, 89.0);
+
+    float deltaTime = 1.0 / 66.0;
+    if (g_CombatLastUpdateTime[client] > 0.0)
+    {
+        deltaTime = now - g_CombatLastUpdateTime[client];
+        deltaTime = ClampCombatValue(deltaTime, 0.001, 0.05);
+    }
+    g_CombatLastUpdateTime[client] = now;
+
+    if (!g_CombatHasAimState[client])
+    {
+        g_CombatAimYaw[client] = commandAngles[1];
+        g_CombatAimPitch[client] = commandAngles[0];
+        g_CombatHasAimState[client] = true;
+    }
+
+    float yawDifference = NormalizeLocalYaw(targetYaw - g_CombatAimYaw[client]);
+    float maximumYawStep = TF2RB_COMBAT_YAW_RATE * deltaTime;
+    yawDifference = ClampCombatValue(yawDifference, -maximumYawStep, maximumYawStep);
+    g_CombatAimYaw[client] = NormalizeLocalYaw(
+        g_CombatAimYaw[client] + yawDifference);
+
+    float pitchDifference = targetPitch - g_CombatAimPitch[client];
+    float maximumPitchStep = TF2RB_COMBAT_PITCH_RATE * deltaTime;
+    pitchDifference = ClampCombatValue(pitchDifference, -maximumPitchStep, maximumPitchStep);
+    g_CombatAimPitch[client] += pitchDifference;
+
+    commandAngles[1] = g_CombatAimYaw[client];
+    commandAngles[0] = g_CombatAimPitch[client];
+
+    float remainingYaw = NormalizeLocalYaw(targetYaw - g_CombatAimYaw[client]);
+    float remainingPitch = targetPitch - g_CombatAimPitch[client];
+    if (FloatAbs(remainingYaw) <= TF2RB_COMBAT_FIRE_TOLERANCE
+        && FloatAbs(remainingPitch) <= TF2RB_COMBAT_FIRE_TOLERANCE)
+    {
+        buttons |= IN_ATTACK;
+    }
 }
 
 void GetDiagnosticReasonName(int reason, char[] buffer, int maxLength)
@@ -695,6 +1059,7 @@ void MaybePrintBotDiagnostics(
     float rustSide,
     float rustUp,
     float rustYaw,
+    float movementYaw,
     int actionFlags,
     int buttonMask,
     int buttonValues,
@@ -782,7 +1147,7 @@ void MaybePrintBotDiagnostics(
     }
 
     PrintToServer(
-        "[TF2-RustBots][DIAG] bot=%d state=%s reason=%s(%d) status=%d grounded=%d pos=(%.0f %.0f %.0f) vel=(%.1f %.1f %.1f) speed2d=%.1f moved1s=%.1f rustMove=(%.1f %.1f %.1f) finalMove=(%.1f %.1f %.1f) yaw=(rust %.1f final %.1f) local=(%d %.1f) actions=%d jump=(mask %d values %d applied %d) goal=(%.0f %.0f %.0f)",
+        "[TF2-RustBots][DIAG] bot=%d state=%s reason=%s(%d) status=%d grounded=%d pos=(%.0f %.0f %.0f) vel=(%.1f %.1f %.1f) speed2d=%.1f moved1s=%.1f rustMove=(%.1f %.1f %.1f) finalMove=(%.1f %.1f %.1f) yaw=(view %.1f final %.1f) moveYaw=%.1f local=(%d %.1f) actions=%d jump=(mask %d values %d applied %d) goal=(%.0f %.0f %.0f)",
         client,
         state,
         reasonName,
@@ -795,7 +1160,7 @@ void MaybePrintBotDiagnostics(
         displacement2D,
         rustForward, rustSide, rustUp,
         commandMove[0], commandMove[1], commandMove[2],
-        rustYaw, commandAngles[1],
+        rustYaw, commandAngles[1], movementYaw,
         g_LocalSteeringState[client],
         g_LocalSteeringYawOffset[client],
         actionFlags,
@@ -1015,6 +1380,7 @@ void DrawPathBeam(const float start[3], const float end[3], const int color[4])
 #define TF2RB_LOCAL_AVOIDANCE_DIRECT_CLEAR 0.92
 #define TF2RB_LOCAL_AVOIDANCE_STEP_HEIGHT 18.0
 #define TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE 0.75
+#define TF2RB_LOCAL_AVOIDANCE_OFFSET_TURN_RATE 300.0
 
 void ResetLocalSteering(int client)
 {
@@ -1024,27 +1390,58 @@ void ResetLocalSteering(int client)
     }
 
     g_LocalSteeringLastCheck[client] = 0.0;
+    g_LocalSteeringLastUpdateTime[client] = 0.0;
     g_LocalSteeringYawOffset[client] = 0.0;
+    g_LocalSteeringTargetYawOffset[client] = 0.0;
     g_LocalSteeringState[client] = 0;
 }
 
-void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, float &forwardMove)
+void ApplyLocalHullSteering(
+    int client,
+    float desiredMovementYaw,
+    float viewYaw,
+    float &forwardMove,
+    float &sideMove)
 {
-    commandYaw = desiredYaw;
-    if (g_hLocalAvoidance == null || !g_hLocalAvoidance.BoolValue)
+    float movementSpeed = SquareRoot(
+        forwardMove * forwardMove + sideMove * sideMove);
+    if (movementSpeed < 0.1)
     {
+        forwardMove = 0.0;
+        sideMove = 0.0;
         ResetLocalSteering(client);
         return;
     }
 
+    if (g_hLocalAvoidance == null || !g_hLocalAvoidance.BoolValue)
+    {
+        ResetLocalSteering(client);
+        ConvertMovementYawToCommand(
+            desiredMovementYaw, viewYaw, forwardMove, sideMove);
+        return;
+    }
+
     float now = GetGameTime();
+    float deltaTime = 1.0 / 66.0;
+    if (g_LocalSteeringLastUpdateTime[client] > 0.0)
+    {
+        deltaTime = now - g_LocalSteeringLastUpdateTime[client];
+        if (deltaTime < 0.001)
+        {
+            deltaTime = 0.001;
+        }
+        else if (deltaTime > 0.05)
+        {
+            deltaTime = 0.05;
+        }
+    }
+    g_LocalSteeringLastUpdateTime[client] = now;
+
     if (now - g_LocalSteeringLastCheck[client] < TF2RB_LOCAL_AVOIDANCE_INTERVAL)
     {
-        if (g_LocalSteeringState[client] == 1)
-        {
-            commandYaw = NormalizeLocalYaw(desiredYaw + g_LocalSteeringYawOffset[client]);
-            forwardMove *= TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE;
-        }
+        ApplySmoothedLocalSteeringOffset(
+            client, desiredMovementYaw, viewYaw, deltaTime,
+            movementSpeed, forwardMove, sideMove);
         return;
     }
 
@@ -1059,12 +1456,11 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
     if (!TF2RustBots_GetBotHull(client, clientMins, clientMaxs))
     {
         ResetLocalSteering(client);
+        ConvertMovementYawToCommand(
+            desiredMovementYaw, viewYaw, forwardMove, sideMove);
         return;
     }
 
-    // Keep the full player width and upper-body height, but omit the lowest
-    // 18 units. TF2 movement can step over small lips within that height;
-    // tracing them as walls causes needless sideways steering.
     hullMins[0] = clientMins[0];
     hullMins[1] = clientMins[1];
     hullMins[2] = clientMins[2] + TF2RB_LOCAL_AVOIDANCE_STEP_HEIGHT;
@@ -1077,15 +1473,19 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
     }
 
     float directFraction = 0.0;
-    if (TraceBotHeading(client, origin, hullMins, hullMaxs, desiredYaw, directFraction)
+    if (TraceBotHeading(
+        client, origin, hullMins, hullMaxs, desiredMovementYaw, directFraction)
         && directFraction >= TF2RB_LOCAL_AVOIDANCE_DIRECT_CLEAR)
     {
         g_LocalSteeringState[client] = 0;
-        g_LocalSteeringYawOffset[client] = 0.0;
+        g_LocalSteeringTargetYawOffset[client] = 0.0;
+        ApplySmoothedLocalSteeringOffset(
+            client, desiredMovementYaw, viewYaw, deltaTime,
+            movementSpeed, forwardMove, sideMove);
         return;
     }
 
-    float offsets[12] = {5.0, -5.0, 10.0, -10.0, 20.0, -20.0, 30.0, -30.0, 45.0, -45.0, 60.0, -60.0};
+    float offsets[12] = {4.0, -4.0, 8.0, -8.0, 12.0, -12.0, 18.0, -18.0, 24.0, -24.0, 30.0, -30.0};
     float bestOffset = 0.0;
     float bestScore = -999999.0;
     bool foundClearHeading = false;
@@ -1093,7 +1493,7 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
     for (int index = 0; index < sizeof(offsets); index++)
     {
         float candidateOffset = offsets[index];
-        float candidateYaw = NormalizeLocalYaw(desiredYaw + candidateOffset);
+        float candidateYaw = NormalizeLocalYaw(desiredMovementYaw + candidateOffset);
         float fraction = 0.0;
         if (!TraceBotHeading(client, origin, hullMins, hullMaxs, candidateYaw, fraction)
             || fraction < TF2RB_LOCAL_AVOIDANCE_MIN_CLEARANCE)
@@ -1101,13 +1501,11 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
             continue;
         }
 
-        // Clearance is the primary objective; among similarly clear paths,
-        // prefer the smallest deviation from the navmesh heading.
-        float score = fraction * 100.0 - FloatAbs(candidateOffset) * 0.20;
+        float score = fraction * 100.0 - FloatAbs(candidateOffset) * 0.45;
         if (g_LocalSteeringState[client] == 1
-            && FloatAbs(candidateOffset - g_LocalSteeringYawOffset[client]) <= 15.1)
+            && FloatAbs(candidateOffset - g_LocalSteeringTargetYawOffset[client]) <= 8.1)
         {
-            score += 2.0;
+            score += 1.5;
         }
 
         if (!foundClearHeading || score > bestScore)
@@ -1121,21 +1519,74 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
     if (foundClearHeading)
     {
         g_LocalSteeringState[client] = 1;
-        g_LocalSteeringYawOffset[client] = bestOffset;
-        commandYaw = NormalizeLocalYaw(desiredYaw + bestOffset);
-        forwardMove *= TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE;
+        g_LocalSteeringTargetYawOffset[client] = bestOffset;
     }
     else
     {
-        // A hull trace can see geometry that the player's real collision
-        // rules permit (for example team-gated spawn barriers or doors that
-        // open when touched). Never cancel the navmesh command just because
-        // every local sample was rejected. Keep the original route heading;
-        // engine movement and Rust's progress-based recovery remain in
-        // control if the obstruction is genuinely solid.
         g_LocalSteeringState[client] = 0;
+        g_LocalSteeringTargetYawOffset[client] = 0.0;
+    }
+
+    ApplySmoothedLocalSteeringOffset(
+        client, desiredMovementYaw, viewYaw, deltaTime,
+        movementSpeed, forwardMove, sideMove);
+}
+
+void ApplySmoothedLocalSteeringOffset(
+    int client,
+    float desiredMovementYaw,
+    float viewYaw,
+    float deltaTime,
+    float movementSpeed,
+    float &forwardMove,
+    float &sideMove)
+{
+    float difference = NormalizeLocalYaw(
+        g_LocalSteeringTargetYawOffset[client] - g_LocalSteeringYawOffset[client]);
+    float maximumStep = TF2RB_LOCAL_AVOIDANCE_OFFSET_TURN_RATE * deltaTime;
+    if (difference > maximumStep)
+    {
+        difference = maximumStep;
+    }
+    else if (difference < -maximumStep)
+    {
+        difference = -maximumStep;
+    }
+
+    g_LocalSteeringYawOffset[client] = NormalizeLocalYaw(
+        g_LocalSteeringYawOffset[client] + difference);
+
+    float correctedSpeed = movementSpeed;
+    if (FloatAbs(g_LocalSteeringYawOffset[client]) > 0.5)
+    {
+        correctedSpeed *= TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE;
+    }
+    else
+    {
         g_LocalSteeringYawOffset[client] = 0.0;
     }
+
+    float correctedMovementYaw = NormalizeLocalYaw(
+        desiredMovementYaw + g_LocalSteeringYawOffset[client]);
+    forwardMove = correctedSpeed;
+    sideMove = 0.0;
+    ConvertMovementYawToCommand(
+        correctedMovementYaw, viewYaw, forwardMove, sideMove);
+}
+
+void ConvertMovementYawToCommand(
+    float movementYaw,
+    float viewYaw,
+    float &forwardMove,
+    float &sideMove)
+{
+    float speed = SquareRoot(
+        forwardMove * forwardMove + sideMove * sideMove);
+    float relativeRadians = NormalizeLocalYaw(movementYaw - viewYaw)
+        * 0.017453292519943295;
+    forwardMove = speed * Cosine(relativeRadians);
+    // Source's right vector points toward negative Y at yaw zero.
+    sideMove = -speed * Sine(relativeRadians);
 }
 
 bool TraceBotHeading(int client, const float origin[3], const float hullMins[3], const float hullMaxs[3], float yaw, float &fraction)
@@ -1249,13 +1700,211 @@ void ClearBotState(int client)
     g_WanderGoalActive[client] = false;
     g_WanderManualOverride[client] = false;
     g_BotGoalActive[client] = false;
+    g_ManualGoalOverride[client] = false;
+    g_ObjectiveGoalActive[client] = false;
+    g_ObjectivePointEntity[client] = -1;
+    g_ObjectiveFailureLogged[client] = false;
     g_WanderLastProgressTime[client] = 0.0;
+    g_CombatTarget[client] = -1;
+    g_CombatNextScanTime[client] = 0.0;
+    g_CombatLastUpdateTime[client] = 0.0;
+    g_CombatAimYaw[client] = 0.0;
+    g_CombatAimPitch[client] = 0.0;
+    g_CombatHasAimState[client] = false;
     for (int axis = 0; axis < 3; axis++)
     {
         g_WanderGoal[client][axis] = 0.0;
         g_BotGoal[client][axis] = 0.0;
         g_WanderLastOrigin[client][axis] = 0.0;
     }
+}
+
+public void OnNavigationV2Changed(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+    if (StringToInt(newValue) != 0)
+    {
+        PrintToServer(
+            "[TF2-RustBots] Navigation V2 enabled. Current SourcePawn hull steering remains active.");
+    }
+    else
+    {
+        PrintToServer(
+            "[TF2-RustBots] Navigation V2 disabled; the V1 Rust follower is active as a fallback.");
+    }
+}
+
+public void OnCapturePointChanged(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+    bool enabled = StringToInt(newValue) != 0;
+
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!IsTrackedBotCurrent(client))
+        {
+            continue;
+        }
+
+        if (enabled)
+        {
+            // Entering objective mode takes control from any previous wander
+            // or manual destination. A later explicit goto/stop overrides it.
+            TF2RustBots_ClearBotGoal(client);
+            g_WanderGoalActive[client] = false;
+            g_WanderManualOverride[client] = true;
+            g_BotGoalActive[client] = false;
+            g_ManualGoalOverride[client] = false;
+            g_ObjectiveGoalActive[client] = false;
+            g_ObjectivePointEntity[client] = -1;
+            g_ObjectiveFailureLogged[client] = false;
+        }
+        else
+        {
+            if (g_ObjectiveGoalActive[client])
+            {
+                TF2RustBots_ClearBotGoal(client);
+                g_BotGoalActive[client] = false;
+            }
+
+            g_ObjectiveGoalActive[client] = false;
+            g_ObjectivePointEntity[client] = -1;
+            g_ObjectiveFailureLogged[client] = false;
+            g_WanderManualOverride[client] =
+                !(g_hAutoWander != null && g_hAutoWander.BoolValue);
+        }
+    }
+
+    if (enabled)
+    {
+        PrintToServer("[TF2-RustBots] Automatic control-point seeking enabled. Manual goto/stop still overrides individual bots.");
+    }
+    else
+    {
+        PrintToServer("[TF2-RustBots] Automatic control-point seeking disabled.");
+    }
+}
+
+public Action Timer_AutoCapturePoint(Handle timer)
+{
+    if (g_hAutoCapturePoint == null || !g_hAutoCapturePoint.BoolValue)
+    {
+        return Plugin_Continue;
+    }
+
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!IsTrackedBotCurrent(client) || g_ManualGoalOverride[client])
+        {
+            continue;
+        }
+
+        int targetEntity = -1;
+        float targetPosition[3];
+        if (!FindNearestUnlockedControlPoint(client, targetEntity, targetPosition))
+        {
+            if (g_ObjectiveGoalActive[client])
+            {
+                TF2RustBots_ClearBotGoal(client);
+                g_BotGoalActive[client] = false;
+                g_ObjectiveGoalActive[client] = false;
+                g_ObjectivePointEntity[client] = -1;
+                PrintToServer("[TF2-RustBots] %N has no unlocked control point; objective movement paused.", client);
+            }
+            continue;
+        }
+
+        bool sameTarget = g_ObjectiveGoalActive[client]
+            && g_ObjectivePointEntity[client] == targetEntity;
+        if (sameTarget)
+        {
+            float dx = targetPosition[0] - g_BotGoal[client][0];
+            float dy = targetPosition[1] - g_BotGoal[client][1];
+            float dz = targetPosition[2] - g_BotGoal[client][2];
+            if (dx * dx + dy * dy + dz * dz
+                <= TF2RB_OBJECTIVE_GOAL_EPSILON * TF2RB_OBJECTIVE_GOAL_EPSILON)
+            {
+                continue;
+            }
+        }
+
+        if (!TF2RustBots_SetBotGoal(
+            client,
+            targetPosition[0],
+            targetPosition[1],
+            targetPosition[2]))
+        {
+            if (!g_ObjectiveFailureLogged[client])
+            {
+                LogError("[TF2-RustBots] Could not assign control-point goal for %N (entity %d).",
+                    client, targetEntity);
+                g_ObjectiveFailureLogged[client] = true;
+            }
+            continue;
+        }
+
+        g_ObjectiveFailureLogged[client] = false;
+        g_WanderGoalActive[client] = false;
+        g_BotGoalActive[client] = true;
+        g_ObjectiveGoalActive[client] = true;
+        g_ObjectivePointEntity[client] = targetEntity;
+
+        g_BotGoal[client][0] = targetPosition[0];
+        g_BotGoal[client][1] = targetPosition[1];
+        g_BotGoal[client][2] = targetPosition[2];
+
+        PrintToServer("[TF2-RustBots] %N moving toward unlocked control point entity %d at (%.0f, %.0f, %.0f).",
+            client, targetEntity,
+            targetPosition[0], targetPosition[1], targetPosition[2]);
+    }
+
+    return Plugin_Continue;
+}
+
+bool FindNearestUnlockedControlPoint(int client, int &pointEntity, float goal[3])
+{
+    pointEntity = -1;
+
+    if (!IsTrackedBotCurrent(client))
+    {
+        return false;
+    }
+
+    float botOrigin[3];
+    GetClientAbsOrigin(client, botOrigin);
+
+    float bestDistanceSquared = 999999999.0;
+    int entity = -1;
+    while ((entity = FindEntityByClassname(entity, "team_control_point")) != -1)
+    {
+        if (!IsValidEntity(entity)
+            || !HasEntProp(entity, Prop_Data, "m_bLocked")
+            || !HasEntProp(entity, Prop_Send, "m_vecOrigin"))
+        {
+            continue;
+        }
+
+        if (GetEntProp(entity, Prop_Data, "m_bLocked") != 0)
+        {
+            continue;
+        }
+
+        float candidate[3];
+        GetEntPropVector(entity, Prop_Send, "m_vecOrigin", candidate);
+
+        float dx = candidate[0] - botOrigin[0];
+        float dy = candidate[1] - botOrigin[1];
+        float dz = candidate[2] - botOrigin[2];
+        float distanceSquared = dx * dx + dy * dy + dz * dz;
+        if (distanceSquared < bestDistanceSquared)
+        {
+            bestDistanceSquared = distanceSquared;
+            pointEntity = entity;
+            goal[0] = candidate[0];
+            goal[1] = candidate[1];
+            goal[2] = candidate[2];
+        }
+    }
+
+    return pointEntity != -1;
 }
 
 public void OnAutoWanderChanged(ConVar convar, const char[] oldValue, const char[] newValue)
@@ -1284,7 +1933,9 @@ public void OnAutoWanderChanged(ConVar convar, const char[] oldValue, const char
 
 public Action Timer_AutoWander(Handle timer)
 {
-    if (g_hAutoWander == null || !g_hAutoWander.BoolValue)
+    if (g_hAutoWander == null
+        || !g_hAutoWander.BoolValue
+        || (g_hAutoCapturePoint != null && g_hAutoCapturePoint.BoolValue))
     {
         return Plugin_Continue;
     }

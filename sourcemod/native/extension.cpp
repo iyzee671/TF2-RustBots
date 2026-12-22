@@ -415,20 +415,22 @@ cell_t Native_TickBot(
     cell_t *sideMoveCell = nullptr;
     cell_t *upMoveCell = nullptr;
     cell_t *yawCell = nullptr;
+    cell_t *movementYawCell = nullptr;
     cell_t *buttonMaskCell = nullptr;
     cell_t *buttonValuesCell = nullptr;
     cell_t *actionFlagsCell = nullptr;
     cell_t *debugReasonCell = nullptr;
 
     if (context == nullptr
-        || context->LocalToPhysAddr(params[6], &forwardMoveCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[7], &sideMoveCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[8], &upMoveCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[9], &yawCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[10], &buttonMaskCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[11], &buttonValuesCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[12], &actionFlagsCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[13], &debugReasonCell) != SP_ERROR_NONE) {
+        || context->LocalToPhysAddr(params[7], &forwardMoveCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[8], &sideMoveCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[9], &upMoveCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[10], &yawCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[11], &movementYawCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[12], &buttonMaskCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[13], &buttonValuesCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[14], &actionFlagsCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[15], &debugReasonCell) != SP_ERROR_NONE) {
         return SPAWN_AI_STATUS_INVALID_ARGUMENT;
     }
 
@@ -436,6 +438,7 @@ cell_t Native_TickBot(
     *sideMoveCell = sp_ftoc(0.0f);
     *upMoveCell = sp_ftoc(0.0f);
     *yawCell = sp_ftoc(0.0f);
+    *movementYawCell = sp_ftoc(0.0f);
     *buttonMaskCell = 0;
     *buttonValuesCell = 0;
     *actionFlagsCell = 0;
@@ -448,6 +451,7 @@ cell_t Native_TickBot(
         params[3] != 0,
         static_cast<uint64_t>(static_cast<uint32_t>(params[4])),
         static_cast<double>(sp_ctof(params[5])),
+        params[6] != 0,
         &action);
 
     if (status == SPAWN_AI_STATUS_OK) {
@@ -455,6 +459,7 @@ cell_t Native_TickBot(
         *sideMoveCell = sp_ftoc(action.side_move);
         *upMoveCell = sp_ftoc(action.up_move);
         *yawCell = sp_ftoc(action.view_angles.y);
+        *movementYawCell = sp_ftoc(action.movement_yaw);
         if ((action.flags & SPAWN_AI_ACTION_SET_BUTTONS) != 0) {
             *buttonMaskCell = static_cast<cell_t>(action.buttons_mask);
             *buttonValuesCell = static_cast<cell_t>(action.buttons);
@@ -1315,6 +1320,7 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
     const bool isGrounded,
     const uint64_t serverTick,
     const double gameTimeSeconds,
+    const bool useNavigationV2,
     SpawnAiAction *actionOut) noexcept {
     if (!IsBotRegistered(client)
         || classId < 0
@@ -1459,7 +1465,8 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
     bot.user_id = static_cast<uint32_t>(registration.userId);
     bot.team = team;
     bot.class_id = classId;
-    bot.flags = SPAWN_AI_BOT_ENABLED;
+    bot.flags = SPAWN_AI_BOT_ENABLED
+        | (useNavigationV2 ? SPAWN_AI_BOT_NAVIGATION_V2 : 0u);
     bot.goal_kind = registration.hasGoal
         ? SPAWN_AI_GOAL_POSITION
         : SPAWN_AI_GOAL_NONE;
@@ -1495,6 +1502,7 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
         || !std::isfinite(action.view_angles.x)
         || !std::isfinite(action.view_angles.y)
         || !std::isfinite(action.view_angles.z)
+        || !std::isfinite(action.movement_yaw)
         || ((action.flags & SPAWN_AI_ACTION_SET_BUTTONS) != 0
             && ((action.buttons_mask & ~uint64_t{0xFFFFFFFFu}) != 0
                 || (action.buttons & ~action.buttons_mask) != 0))) {

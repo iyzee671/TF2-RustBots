@@ -114,10 +114,13 @@ native bool TF2RustBots_SetRandomBotGoal(
  * references. SourcePawn applies only the fields marked in actionFlags.
  *
  * @param isGrounded Whether the bot currently has FL_ONGROUND.
+ * @param useNavigationV2 Selects the experimental portal-based follower for
+ *        this bot input. The default plugin setting leaves this disabled.
  * @param forwardMove Receives forward movement when SET_MOVEMENT is set.
  * @param sideMove Receives side movement when SET_MOVEMENT is set.
  * @param upMove Receives vertical movement when SET_MOVEMENT is set.
  * @param desiredYaw Receives view yaw when SET_VIEW_ANGLES is set.
+ * @param movementYaw Receives the independent world-space movement heading.
  * @param buttonMask Receives command buttons to replace when SET_BUTTONS is set.
  * @param buttonValues Receives the desired values for masked command buttons.
  * @param actionFlags Receives SpawnAiAction.flags.
@@ -130,10 +133,12 @@ native int TF2RustBots_TickBot(
     bool isGrounded,
     int serverTick,
     float gameTime,
+    bool useNavigationV2,
     float &forwardMove,
     float &sideMove,
     float &upMove,
     float &desiredYaw,
+    float &movementYaw,
     int &buttonMask,
     int &buttonValues,
     int &actionFlags,
