@@ -53,8 +53,10 @@ if (CARGO_EXECUTABLE)
 
     if (MSVC)
         target_compile_options(spawn_ai_abi_smoke PRIVATE /W4 /WX)
-        # Rust's static standard library may reference these Windows system libs.
+        # Rust's Windows standard library uses WaitOnAddress and WakeByAddress*.
+        # Microsoft documents these imports in Synchronization.lib.
         target_link_libraries(spawn_ai_abi_smoke PRIVATE
+            Synchronization
             advapi32 bcrypt ntdll userenv ws2_32
         )
     else()
