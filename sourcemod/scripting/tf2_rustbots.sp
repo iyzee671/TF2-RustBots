@@ -12,8 +12,8 @@ public Plugin myinfo =
 {
     name = "TF2-RustBots",
     author = "iyzee671",
-    description = "Native player-state extraction and Rust command-pipeline test",
-    version = "0.3.0",
+    description = "Native TF2 navmesh routing and Rust player-bot framework",
+    version = "0.5.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -37,9 +37,11 @@ public void OnPluginStart()
         "Removes all TF2-RustBots-managed fake clients.");
     RegAdminCmd("sm_rustbots_status", Command_BotStatus, ADMFLAG_GENERIC,
         "Displays managed fake clients and Rust update counts.");
+    RegAdminCmd("sm_rustbots_path", Command_FindPath, ADMFLAG_GENERIC,
+        "Prints a read-only navmesh route from a managed bot to a world position.");
 
     PrintToServer(
-        "[TF2-RustBots] Stage 4A ready; ABI %d. Use sm_rustbots_add to create a test bot.",
+        "[TF2-RustBots] Stage 4C ready; ABI %d. Use sm_rustbots_add and sm_rustbots_path.",
         TF2RustBots_GetAbiVersion());
 }
 
@@ -204,6 +206,115 @@ public Action Command_BotStatus(int client, int args)
     return Plugin_Handled;
 }
 
+public Action Command_FindPath(int client, int args)
+{
+    if (args != 4)
+    {
+        ReplyToCommand(client,
+            "[TF2-RustBots] Usage: sm_rustbots_path <bot_client> <goal_x> <goal_y> <goal_z>");
+        return Plugin_Handled;
+    }
+
+    char arg[32];
+    GetCmdArg(1, arg, sizeof(arg));
+    int bot = StringToInt(arg);
+    if (!IsTrackedBotCurrent(bot))
+    {
+        ReplyToCommand(client,
+            "[TF2-RustBots] Client %d is not a currently managed bot.", bot);
+        return Plugin_Handled;
+    }
+
+    float goal[3];
+    for (int axis = 0; axis < 3; axis++)
+    {
+        GetCmdArg(axis + 2, arg, sizeof(arg));
+        goal[axis] = StringToFloat(arg);
+    }
+
+    // Diagnostic-only query limits. Route results are printed, never applied
+    // to OnPlayerRunCmd. The fixed path buffer is intentionally bounded.
+    int pathAreaIds[512];
+    int pathCount = 0;
+    int startAreaId = 0;
+    int goalAreaId = 0;
+    int status = TF2RustBots_FindPathFromBot(
+        bot,
+        goal[0], goal[1], goal[2],
+        512.0,
+        8192,
+        pathAreaIds,
+        sizeof(pathAreaIds),
+        pathCount,
+        startAreaId,
+        goalAreaId);
+
+    if (status == 0)
+    {
+        ReplyToCommand(client,
+            "[TF2-RustBots] Route for %N: area %d -> %d (%d areas).",
+            bot, startAreaId, goalAreaId, pathCount);
+
+        for (int offset = 0; offset < pathCount; offset += 12)
+        {
+            char line[256];
+            char piece[24];
+            Format(line, sizeof(line), "[TF2-RustBots]   ");
+            int limit = offset + 12;
+            if (limit > pathCount)
+            {
+                limit = pathCount;
+            }
+
+            for (int index = offset; index < limit; index++)
+            {
+                Format(piece, sizeof(piece), "%s%d",
+                    index == offset ? "" : " -> ", pathAreaIds[index]);
+                StrCat(line, sizeof(line), piece);
+            }
+            ReplyToCommand(client, "%s", line);
+        }
+        return Plugin_Handled;
+    }
+
+    switch (status)
+    {
+        case 3:
+        {
+            ReplyToCommand(client,
+                "[TF2-RustBots] Route needs %d areas; diagnostic buffer holds %d.",
+                pathCount, sizeof(pathAreaIds));
+        }
+        case 6:
+        {
+            ReplyToCommand(client,
+                "[TF2-RustBots] Rust has no nav graph for the current map yet.");
+        }
+        case 7:
+        {
+            ReplyToCommand(client,
+                "[TF2-RustBots] Start or goal position is more than 512 units from navmesh.");
+        }
+        case 8:
+        {
+            ReplyToCommand(client,
+                "[TF2-RustBots] No route connects the resolved start and goal areas.");
+        }
+        case 9:
+        {
+            ReplyToCommand(client,
+                "[TF2-RustBots] A* reached its 8192-expansion budget.");
+        }
+        default:
+        {
+            ReplyToCommand(client,
+                "[TF2-RustBots] Route query failed with status %d.", status);
+        }
+    }
+
+    return Plugin_Handled;
+}
+
 public Action OnPlayerRunCmd(
     int client,
     int &buttons,
@@ -242,7 +353,8 @@ public Action OnPlayerRunCmd(
         g_LastReportedStatus[client] = 0;
     }
 
-    // Stage 4A intentionally leaves buttons, movement and view angles untouched.
+    // Stage 4C route queries are diagnostic-only; Stage 4A still leaves all
+    // buttons, movement and view angles untouched.
     return Plugin_Continue;
 }
 
