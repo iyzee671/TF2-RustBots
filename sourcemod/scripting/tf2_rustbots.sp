@@ -13,7 +13,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.9.0",
+    version = "0.10.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -45,7 +45,7 @@ public void OnPluginStart()
         "Clears a managed bot's destination and stops it.");
 
     PrintToServer(
-        "[TF2-RustBots] Stage 4E ready; ABI %d. Use sm_rustbots_add and sm_rustbots_goto.",
+        "[TF2-RustBots] Stage 4F ready; ABI %d. Use sm_rustbots_add and sm_rustbots_goto.",
         TF2RustBots_GetAbiVersion());
 }
 
