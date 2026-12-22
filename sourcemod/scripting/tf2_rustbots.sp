@@ -14,7 +14,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.25.0",
+    version = "0.26.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -36,7 +36,9 @@ float g_DiagnosticNextPrint[MAXPLAYERS + 1];
 float g_DiagnosticPreviousOrigin[MAXPLAYERS + 1][3];
 bool g_DiagnosticHasPreviousOrigin[MAXPLAYERS + 1];
 float g_LocalSteeringLastCheck[MAXPLAYERS + 1];
+float g_LocalSteeringLastUpdateTime[MAXPLAYERS + 1];
 float g_LocalSteeringYawOffset[MAXPLAYERS + 1];
+float g_LocalSteeringTargetYawOffset[MAXPLAYERS + 1];
 int g_LocalSteeringState[MAXPLAYERS + 1];
 bool g_WanderGoalActive[MAXPLAYERS + 1];
 bool g_WanderManualOverride[MAXPLAYERS + 1];
@@ -1056,6 +1058,7 @@ void DrawPathBeam(const float start[3], const float end[3], const int color[4])
 #define TF2RB_LOCAL_AVOIDANCE_DIRECT_CLEAR 0.92
 #define TF2RB_LOCAL_AVOIDANCE_STEP_HEIGHT 18.0
 #define TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE 0.75
+#define TF2RB_LOCAL_AVOIDANCE_OFFSET_TURN_RATE 540.0
 
 void ResetLocalSteering(int client)
 {
@@ -1065,7 +1068,9 @@ void ResetLocalSteering(int client)
     }
 
     g_LocalSteeringLastCheck[client] = 0.0;
+    g_LocalSteeringLastUpdateTime[client] = 0.0;
     g_LocalSteeringYawOffset[client] = 0.0;
+    g_LocalSteeringTargetYawOffset[client] = 0.0;
     g_LocalSteeringState[client] = 0;
 }
 
@@ -1079,13 +1084,25 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
     }
 
     float now = GetGameTime();
+    float deltaTime = 1.0 / 66.0;
+    if (g_LocalSteeringLastUpdateTime[client] > 0.0)
+    {
+        deltaTime = now - g_LocalSteeringLastUpdateTime[client];
+        if (deltaTime < 0.001)
+        {
+            deltaTime = 0.001;
+        }
+        else if (deltaTime > 0.05)
+        {
+            deltaTime = 0.05;
+        }
+    }
+    g_LocalSteeringLastUpdateTime[client] = now;
+
     if (now - g_LocalSteeringLastCheck[client] < TF2RB_LOCAL_AVOIDANCE_INTERVAL)
     {
-        if (g_LocalSteeringState[client] == 1)
-        {
-            commandYaw = NormalizeLocalYaw(desiredYaw + g_LocalSteeringYawOffset[client]);
-            forwardMove *= TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE;
-        }
+        ApplySmoothedLocalSteeringOffset(
+            client, desiredYaw, deltaTime, commandYaw, forwardMove);
         return;
     }
 
@@ -1122,7 +1139,9 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
         && directFraction >= TF2RB_LOCAL_AVOIDANCE_DIRECT_CLEAR)
     {
         g_LocalSteeringState[client] = 0;
-        g_LocalSteeringYawOffset[client] = 0.0;
+        g_LocalSteeringTargetYawOffset[client] = 0.0;
+        ApplySmoothedLocalSteeringOffset(
+            client, desiredYaw, deltaTime, commandYaw, forwardMove);
         return;
     }
 
@@ -1146,7 +1165,7 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
         // prefer the smallest deviation from the navmesh heading.
         float score = fraction * 100.0 - FloatAbs(candidateOffset) * 0.20;
         if (g_LocalSteeringState[client] == 1
-            && FloatAbs(candidateOffset - g_LocalSteeringYawOffset[client]) <= 15.1)
+            && FloatAbs(candidateOffset - g_LocalSteeringTargetYawOffset[client]) <= 15.1)
         {
             score += 2.0;
         }
@@ -1162,9 +1181,7 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
     if (foundClearHeading)
     {
         g_LocalSteeringState[client] = 1;
-        g_LocalSteeringYawOffset[client] = bestOffset;
-        commandYaw = NormalizeLocalYaw(desiredYaw + bestOffset);
-        forwardMove *= TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE;
+        g_LocalSteeringTargetYawOffset[client] = bestOffset;
     }
     else
     {
@@ -1175,7 +1192,45 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
         // engine movement and Rust's progress-based recovery remain in
         // control if the obstruction is genuinely solid.
         g_LocalSteeringState[client] = 0;
+        g_LocalSteeringTargetYawOffset[client] = 0.0;
+    }
+
+    ApplySmoothedLocalSteeringOffset(
+        client, desiredYaw, deltaTime, commandYaw, forwardMove);
+}
+
+void ApplySmoothedLocalSteeringOffset(
+    int client,
+    float desiredYaw,
+    float deltaTime,
+    float &commandYaw,
+    float &forwardMove)
+{
+    float difference = NormalizeLocalYaw(
+        g_LocalSteeringTargetYawOffset[client] - g_LocalSteeringYawOffset[client]);
+    float maximumStep = TF2RB_LOCAL_AVOIDANCE_OFFSET_TURN_RATE * deltaTime;
+    if (difference > maximumStep)
+    {
+        difference = maximumStep;
+    }
+    else if (difference < -maximumStep)
+    {
+        difference = -maximumStep;
+    }
+
+    g_LocalSteeringYawOffset[client] = NormalizeLocalYaw(
+        g_LocalSteeringYawOffset[client] + difference);
+
+    if (FloatAbs(g_LocalSteeringYawOffset[client]) > 0.5)
+    {
+        commandYaw = NormalizeLocalYaw(
+            desiredYaw + g_LocalSteeringYawOffset[client]);
+        forwardMove *= TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE;
+    }
+    else
+    {
         g_LocalSteeringYawOffset[client] = 0.0;
+        commandYaw = desiredYaw;
     }
 }
 
