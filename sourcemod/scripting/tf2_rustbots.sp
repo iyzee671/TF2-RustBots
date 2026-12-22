@@ -13,7 +13,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.15.0",
+    version = "0.16.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -74,7 +74,7 @@ public void OnPluginStart()
     g_hLocalAvoidance = CreateConVar(
         "sm_rustbots_local_avoidance",
         "1",
-        "Enable throttled player-hull tracing and local steering around physical obstacles.",
+        "Enable local steering; ignores team-gated spawn visualizers and touch-openable doors.",
         FCVAR_NOTIFY,
         true,
         0.0,
@@ -613,7 +613,7 @@ int CleanupAllOwnedBots(bool kickClients)
 #define TF2RB_LOCAL_AVOIDANCE_INTERVAL 0.12
 #define TF2RB_LOCAL_AVOIDANCE_DISTANCE 64.0
 #define TF2RB_LOCAL_AVOIDANCE_MIN_CLEARANCE 0.92
-#define TF2RB_LOCAL_AVOIDANCE_DIRECT_CLEAR 0.97
+#define TF2RB_LOCAL_AVOIDANCE_DIRECT_CLEAR 0.92
 #define TF2RB_LOCAL_AVOIDANCE_STEP_HEIGHT 18.0
 #define TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE 0.75
 
@@ -645,10 +645,6 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
         {
             commandYaw = NormalizeLocalYaw(desiredYaw + g_LocalSteeringYawOffset[client]);
             forwardMove *= TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE;
-        }
-        else if (g_LocalSteeringState[client] == 2)
-        {
-            forwardMove = 0.0;
         }
         return;
     }
@@ -732,12 +728,14 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
     }
     else
     {
-        // Do not keep pressing into a blocked hull. Rust's existing stuck
-        // recovery can still jump once and replan if every local direction
-        // is obstructed.
-        g_LocalSteeringState[client] = 2;
+        // A hull trace can see geometry that the player's real collision
+        // rules permit (for example team-gated spawn barriers or doors that
+        // open when touched). Never cancel the navmesh command just because
+        // every local sample was rejected. Keep the original route heading;
+        // engine movement and Rust's progress-based recovery remain in
+        // control if the obstruction is genuinely solid.
+        g_LocalSteeringState[client] = 0;
         g_LocalSteeringYawOffset[client] = 0.0;
-        forwardMove = 0.0;
     }
 }
 
@@ -798,7 +796,32 @@ bool TraceBotHeading(int client, const float origin[3], const float hullMins[3],
 
 public bool TraceFilter_LocalAvoidance(int entity, int contentsMask, any data)
 {
-    return entity != data;
+    if (entity == data)
+    {
+        return false;
+    }
+
+    // SourceMod traces do not reproduce TF2's team-aware collision rules for
+    // spawnroom visualizers. The bot's own player movement can pass these
+    // barriers, so they must not be used to steer it away from a spawn exit.
+    // Likewise, doors should be contacted by normal player movement so their
+    // touch/open logic can run instead of being treated as static walls.
+    if (entity > MaxClients && IsValidEntity(entity))
+    {
+        char classname[64];
+        if (GetEntityClassname(entity, classname, sizeof(classname)))
+        {
+            if (StrEqual(classname, "func_respawnroomvisualizer", false)
+                || StrEqual(classname, "func_door", false)
+                || StrEqual(classname, "func_door_rotating", false)
+                || StrEqual(classname, "prop_door_rotating", false))
+            {
+                return false;
+            }
+        }
+    }
+
+    return true;
 }
 
 float NormalizeLocalYaw(float yaw)
