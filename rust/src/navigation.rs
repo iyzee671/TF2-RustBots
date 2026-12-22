@@ -1088,8 +1088,8 @@ mod tests {
         ];
         let connections = [
             connection(10, 20, 1.0),
-            connection(20, 40, 1.0),
             connection(10, 30, 1.5),
+            connection(20, 40, 1.0),
             connection(30, 40, 1.5),
         ];
         let graph = NavGraph::from_snapshot(&areas, &connections)
