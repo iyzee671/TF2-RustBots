@@ -332,24 +332,31 @@ cell_t Native_GetNavConnectionInfo(
     const cell_t *params) {
     cell_t *heightChangeCell = nullptr;
     cell_t *flagsCell = nullptr;
+    cell_t *portalCells = nullptr;
     if (context == nullptr
         || context->LocalToPhysAddr(params[3], &heightChangeCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[4], &flagsCell) != SP_ERROR_NONE) {
+        || context->LocalToPhysAddr(params[4], &flagsCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[5], &portalCells) != SP_ERROR_NONE) {
         return 0;
     }
 
     float heightChange = 0.0f;
     uint32_t flags = 0;
+    SpawnAiVec3 portal{};
     if (!g_TF2RustBots.GetNavConnectionInfo(
             static_cast<uint32_t>(params[1]),
             static_cast<uint32_t>(params[2]),
             &heightChange,
-            &flags)) {
+            &flags,
+            &portal)) {
         return 0;
     }
 
     *heightChangeCell = sp_ftoc(heightChange);
     *flagsCell = static_cast<cell_t>(flags);
+    portalCells[0] = sp_ftoc(portal.x);
+    portalCells[1] = sp_ftoc(portal.y);
+    portalCells[2] = sp_ftoc(portal.z);
     return 1;
 }
 
@@ -1082,11 +1089,13 @@ bool TF2RustBotsExtension::GetNavConnectionInfo(
     const uint32_t fromAreaId,
     const uint32_t toAreaId,
     float *heightChange,
-    uint32_t *flags) const noexcept {
+    uint32_t *flags,
+    SpawnAiVec3 *portalCenter) const noexcept {
     if (!navSnapshotReady_
         || navSnapshotGeneration_ != mapGeneration_
         || heightChange == nullptr
         || flags == nullptr
+        || portalCenter == nullptr
         || navConnectionHeightChanges_.size() != navConnectionsSnapshot_.size()) {
         return false;
     }
@@ -1099,6 +1108,7 @@ bool TF2RustBotsExtension::GetNavConnectionInfo(
             && connection.to_area_id == toAreaId) {
             *heightChange = navConnectionHeightChanges_[index];
             *flags = connection.flags;
+            *portalCenter = connection.portal_center;
             return true;
         }
     }
