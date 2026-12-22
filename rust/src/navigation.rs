@@ -1471,12 +1471,12 @@ mod tests {
     #[test]
     fn jump_up_edges_are_penalized_so_walkable_routes_are_preferred() {
         let start = area(10, 0, 2, 0.0, 0.0, 0);
-        let mid = area(20, 2, 1, 0.0, 100.0, 0);
+        let mid = area(20, 2, 1, 50.0, 20.0, 0);
         let goal = area(30, 3, 0, 100.0, 0.0, 0);
         let mut jump = connection(10, 30, 100.0);
         jump.flags = NAV_CONNECTION_JUMP_UP;
-        let walk_first = connection(10, 20, 80.0);
-        let walk_second = connection(20, 30, 80.0);
+        let walk_first = connection(10, 20, 53.85165);
+        let walk_second = connection(20, 30, 53.85165);
         let graph = NavGraph::from_snapshot(
             &[start, mid, goal],
             &[jump, walk_first, walk_second],
