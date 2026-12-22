@@ -23,6 +23,8 @@ int main() {
         areas[index].half_width = 16.0f;
         areas[index].half_depth = 16.0f;
     }
+    // The first transition enters a jump-marked area.
+    areas[1].flags = SPAWN_AI_NAV_JUMP;
 
     SpawnAiNavConnectionSnapshot connections[2]{};
     for (std::uint32_t index = 0; index < 2; ++index) {
@@ -47,7 +49,9 @@ int main() {
     player.user_id = 1;
     player.team = 2;
     player.class_id = 1;
-    player.flags = SPAWN_AI_PLAYER_ALIVE | SPAWN_AI_PLAYER_FAKE_CLIENT;
+    player.flags = SPAWN_AI_PLAYER_ALIVE
+        | SPAWN_AI_PLAYER_FAKE_CLIENT
+        | SPAWN_AI_PLAYER_GROUNDED;
     player.health = 125;
     player.max_health = 125;
     player.origin = SpawnAiVec3{2.0f, 0.0f, 0.0f};
@@ -85,13 +89,17 @@ int main() {
         return 2;
     }
     const std::uint32_t expected_action_flags =
-        SPAWN_AI_ACTION_SET_VIEW_ANGLES | SPAWN_AI_ACTION_SET_MOVEMENT;
+        SPAWN_AI_ACTION_SET_VIEW_ANGLES
+        | SPAWN_AI_ACTION_SET_MOVEMENT
+        | SPAWN_AI_ACTION_SET_BUTTONS;
     if (action_count != 1
         || action.entity_index != bot.entity_index
         || action.flags != expected_action_flags
         || action.forward_move <= 0.0f
         || action.side_move != 0.0f
         || action.up_move != 0.0f
+        || action.buttons_mask != (1ull << 1)
+        || action.buttons != (1ull << 1)
         || std::abs(action.view_angles.y) > 0.001f) {
         std::cerr << "Rust did not return the expected first route-following action\n";
         return 3;
