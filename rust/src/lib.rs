@@ -334,7 +334,11 @@ impl SpawnAiContext {
             player.eye_angles.y
         };
         action.flags = SPAWN_AI_ACTION_SET_MOVEMENT | SPAWN_AI_ACTION_SET_VIEW_ANGLES;
-        action.forward_move = if has_horizontal_target { BOT_NAV_MOVE_SPEED } else { 0.0 };
+        action.forward_move = if has_horizontal_target {
+            BOT_NAV_MOVE_SPEED * turn_speed_scale(yaw, player.eye_angles.y)
+        } else {
+            0.0
+        };
         action.side_move = 0.0;
         action.up_move = 0.0;
         action.view_angles = abi::SpawnAiVec3 {
@@ -493,6 +497,17 @@ fn horizontal_distance_squared(a: abi::SpawnAiVec3, b: abi::SpawnAiVec3) -> f32 
     let dx = a.x - b.x;
     let dy = a.y - b.y;
     dx * dx + dy * dy
+}
+
+fn turn_speed_scale(target_yaw: f32, current_yaw: f32) -> f32 {
+    let turn_delta = normalize_yaw(target_yaw - current_yaw).abs();
+    if turn_delta >= 100.0 {
+        0.50
+    } else if turn_delta >= 50.0 {
+        0.73
+    } else {
+        1.0
+    }
 }
 
 fn normalize_yaw(mut yaw: f32) -> f32 {
@@ -1331,6 +1346,14 @@ mod tests {
         let state = context.bot_navigation.get(&2).unwrap();
         assert_eq!(state.route, vec![10, 20]);
         assert_eq!(state.last_current_area, Some(10));
+    }
+
+    #[test]
+    fn sharp_corridor_turns_reduce_forward_speed() {
+        assert_eq!(turn_speed_scale(30.0, 0.0), 1.0);
+        assert!((turn_speed_scale(75.0, 0.0) - 0.73).abs() < 0.001);
+        assert!((turn_speed_scale(120.0, 0.0) - 0.50).abs() < 0.001);
+        assert!((turn_speed_scale(-170.0, 170.0) - 1.0).abs() < 0.001);
     }
 
     #[test]
