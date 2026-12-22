@@ -37,6 +37,7 @@ native bool TF2RustBots_ClearBotGoal(int client);
 
 #define TF2RB_ACTION_SET_VIEW_ANGLES (1 << 0)
 #define TF2RB_ACTION_SET_MOVEMENT (1 << 1)
+#define TF2RB_ACTION_SET_BUTTONS (1 << 2)
 
 /**
  * Collects the native player state and submits one immutable snapshot to Rust.
@@ -44,15 +45,18 @@ native bool TF2RustBots_ClearBotGoal(int client);
  * The C++ extension uses the TF2 IPlayerInfo interface for team, health,
  * origin, alive state and last-command view angles. Velocity is estimated
  * from successive native origin samples. SourcePawn supplies the TF2-specific
- * player class plus the current server tick and game time.
+ * player class, grounded state, and current server tick/game time.
  *
- * Rust returns a movement/view action through the output references. SourcePawn
- * applies only the action fields marked in actionFlags.
+ * Rust returns movement, view-angle and button actions through the output
+ * references. SourcePawn applies only the fields marked in actionFlags.
  *
+ * @param isGrounded Whether the bot currently has FL_ONGROUND.
  * @param forwardMove Receives forward movement when SET_MOVEMENT is set.
  * @param sideMove Receives side movement when SET_MOVEMENT is set.
  * @param upMove Receives vertical movement when SET_MOVEMENT is set.
  * @param desiredYaw Receives view yaw when SET_VIEW_ANGLES is set.
+ * @param buttonMask Receives command buttons to replace when SET_BUTTONS is set.
+ * @param buttonValues Receives the desired values for masked command buttons.
  * @param actionFlags Receives SpawnAiAction.flags.
  *
  * @return SpawnAiStatus numeric value (0 means success).
@@ -60,12 +64,15 @@ native bool TF2RustBots_ClearBotGoal(int client);
 native int TF2RustBots_TickBot(
     int client,
     int classId,
+    bool isGrounded,
     int serverTick,
     float gameTime,
     float &forwardMove,
     float &sideMove,
     float &upMove,
     float &desiredYaw,
+    int &buttonMask,
+    int &buttonValues,
     int &actionFlags);
 
 /**
