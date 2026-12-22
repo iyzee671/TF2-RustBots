@@ -14,7 +14,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.21.0",
+    version = "0.22.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
