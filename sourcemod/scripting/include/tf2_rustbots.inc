@@ -35,6 +35,21 @@ native int TF2RustBots_GetBotUpdateCount(int client);
  */
 native bool TF2RustBots_GetBotHull(int client, float mins[3], float maxs[3]);
 
+/**
+ * Returns the extracted height change and traversal flags for one directed
+ * navmesh edge. Positive height changes indicate an uphill transition.
+ */
+native bool TF2RustBots_GetNavConnectionInfo(
+    int fromAreaId,
+    int toAreaId,
+    float &heightChange,
+    int &flags);
+
+#define TF2RB_NAV_CONNECTION_JUMP_UP (1 << 0)
+#define TF2RB_NAV_CONNECTION_DROP_DOWN (1 << 1)
+#define TF2RB_NAV_CONNECTION_UNTRAVERSABLE_UP (1 << 2)
+#define TF2RB_NAV_CONNECTION_UNTRAVERSABLE_DROP (1 << 3)
+
 /** Sets or replaces a managed bot's world-space movement destination. */
 native bool TF2RustBots_SetBotGoal(int client, float goalX, float goalY, float goalZ);
 
