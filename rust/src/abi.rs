@@ -23,6 +23,7 @@ pub const STATUS_EXPANSION_LIMIT: i32 = 9;
 pub const SPAWN_AI_PLAYER_ALIVE: u32 = 1 << 0;
 pub const SPAWN_AI_PLAYER_GROUNDED: u32 = 1 << 2;
 pub const SPAWN_AI_BOT_ENABLED: u32 = 1 << 0;
+pub const SPAWN_AI_BOT_NAVIGATION_V2: u32 = 1 << 3;
 pub const SPAWN_AI_GOAL_NONE: u32 = 0;
 pub const SPAWN_AI_GOAL_POSITION: u32 = 1;
 pub const SPAWN_AI_ACTION_SET_VIEW_ANGLES: u32 = 1 << 0;
