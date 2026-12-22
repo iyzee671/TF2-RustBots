@@ -30,6 +30,10 @@ pub const SPAWN_AI_ACTION_SET_MOVEMENT: u32 = 1 << 1;
 pub const SPAWN_AI_ACTION_SET_BUTTONS: u32 = 1 << 2;
 pub const SPAWN_AI_NAV_JUMP: u32 = 1 << 2;
 pub const SPAWN_AI_NAV_OBSTACLE_TOP: u32 = 1 << 7;
+pub const SPAWN_AI_NAV_NO_JUMP: u32 = 1 << 8;
+pub const SPAWN_AI_NAV_STAIRS: u32 = 1 << 9;
+pub const SPAWN_AI_NAV_AVOID: u32 = 1 << 10;
+pub const SPAWN_AI_NAV_PRECISE: u32 = 1 << 11;
 pub const SPAWN_AI_NAV_CONNECTION_JUMP_UP: u32 = 1 << 0;
 
 #[repr(C)]
