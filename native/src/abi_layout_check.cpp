@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <type_traits>
 
-static_assert(SPAWN_AI_ABI_VERSION == 1u, "Update ABI version deliberately");
+static_assert(SPAWN_AI_ABI_VERSION == 2u, "Update ABI version deliberately");
 static_assert(sizeof(SpawnAiVec3) == 12, "SpawnAiVec3 layout changed");
 static_assert(sizeof(SpawnAiPlayerSnapshot) == 76, "Player snapshot layout changed");
 static_assert(sizeof(SpawnAiNavAreaSnapshot) == 40, "Nav area layout changed");
