@@ -39,6 +39,22 @@ pub const SPAWN_AI_NAV_CONNECTION_DROP_DOWN: u32 = 1 << 1;
 pub const SPAWN_AI_NAV_CONNECTION_UNTRAVERSABLE_UP: u32 = 1 << 2;
 pub const SPAWN_AI_NAV_CONNECTION_UNTRAVERSABLE_DROP: u32 = 1 << 3;
 
+pub const SPAWN_AI_DEBUG_NONE: u32 = 0;
+pub const SPAWN_AI_DEBUG_MOVING: u32 = 1;
+pub const SPAWN_AI_DEBUG_FAILED_LATCHED: u32 = 2;
+pub const SPAWN_AI_DEBUG_GOAL_AREA_NOT_FOUND: u32 = 3;
+pub const SPAWN_AI_DEBUG_CURRENT_AREA_NOT_FOUND: u32 = 4;
+pub const SPAWN_AI_DEBUG_INITIAL_ROUTE_FAILED: u32 = 5;
+pub const SPAWN_AI_DEBUG_REBUILD_ROUTE_FAILED: u32 = 6;
+pub const SPAWN_AI_DEBUG_STEERING_TARGET_REBUILD_FAILED: u32 = 7;
+pub const SPAWN_AI_DEBUG_STEERING_TARGET_MISSING: u32 = 8;
+pub const SPAWN_AI_DEBUG_GOAL_REACHED: u32 = 9;
+pub const SPAWN_AI_DEBUG_REACHED_HOLD: u32 = 10;
+pub const SPAWN_AI_DEBUG_TARGET_AT_POSITION: u32 = 11;
+pub const SPAWN_AI_DEBUG_STUCK_JUMP: u32 = 12;
+pub const SPAWN_AI_DEBUG_STUCK_REPLANNED: u32 = 13;
+pub const SPAWN_AI_DEBUG_NO_ALTERNATE_ROUTE: u32 = 14;
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct SpawnAiVec3 {
@@ -140,7 +156,7 @@ pub struct SpawnAiAction {
     pub buttons_mask: u64,
     pub buttons: u64,
     pub weapon_definition_index: i32,
-    pub reserved: u32,
+    pub navigation_debug_reason: u32,
     pub forward_move: f32,
     pub side_move: f32,
     pub up_move: f32,
