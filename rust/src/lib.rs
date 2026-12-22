@@ -368,7 +368,12 @@ impl SpawnAiContext {
             state.last_progress_time = game_time_seconds;
             state.stuck_jump_attempts = 0;
         } else if game_time_seconds - state.last_progress_time >= BOT_NAV_STUCK_TIMEOUT_SECONDS {
-            if state.stuck_jump_attempts < BOT_NAV_STUCK_JUMP_ATTEMPTS {
+            let active_transition_is_drop_down = active_transition
+                .map(|(from, to)| graph.transition_is_drop_down(from, to))
+                .unwrap_or(false);
+            if !active_transition_is_drop_down
+                && state.stuck_jump_attempts < BOT_NAV_STUCK_JUMP_ATTEMPTS
+            {
                 // If the bot is airborne, defer the attempt until a later
                 // grounded check. Resetting the timer avoids command-rate
                 // retries while still allowing an immediate jump on landing.
