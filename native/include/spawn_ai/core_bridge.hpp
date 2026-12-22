@@ -41,6 +41,15 @@ public:
         std::uint32_t *start_area_id,
         std::uint32_t *goal_area_id) noexcept;
 
+    SpawnAiStatus PickRandomGoal(
+        std::uint32_t map_generation,
+        SpawnAiVec3 start_position,
+        float min_distance,
+        float max_distance,
+        std::uint64_t random_seed,
+        SpawnAiVec3 *goal_position,
+        std::uint32_t *goal_area_id) noexcept;
+
 private:
     SpawnAiContext *context_ = nullptr;
 };
