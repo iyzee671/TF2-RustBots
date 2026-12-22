@@ -116,7 +116,7 @@ The Rust core still returns neutral actions; no movement or aiming is applied.
 | Linked C++/Rust ABI smoke test | Windows and Linux CI pass |
 | SourceMod extension bootstrap | Runtime verified in TF2 listen server |
 | Fake-client lifecycle and neutral command pipeline | Live-tested: create, register, update and remove |
-| Native player-state extraction through TF2 IPlayerInfo | Implemented; CI and live-server verification pending |
+| Native player-state extraction through TF2 IPlayerInfo | Live-tested in TF2 listen server: native snapshots reach Rust and successful update counts increase |
 | Native navmesh extraction and Rust pathfinding | Not started |
 | Actual movement and combat actions | Not started |
 
