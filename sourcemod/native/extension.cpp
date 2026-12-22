@@ -51,7 +51,7 @@ bool IsFiniteVector(const Vector &value) noexcept {
 }
 
 constexpr float kNavStepHeight = 18.0f;
-constexpr float kNavSingleJumpHeight = 41.8f;
+constexpr float kNavSingleJumpHeight = 72.0f;
 constexpr float kNavDeathDropHeight = 1000.0f;
 
 NavDirType OppositeNavDirection(const NavDirType direction) noexcept {
@@ -116,54 +116,98 @@ bool EstimateNavEdgeHeight(
     return std::isfinite(*height);
 }
 
-Vector EstimatePortalCenter(
+// Reproduces CNavArea::ComputePortal's XY selection and clamping, then samples
+// the selected area's edge elevation. This matters when nav areas are linked
+// despite a tiny XY gap or imperfectly aligned extents: the engine still
+// clamps the portal to the source area's edge instead of falling back to the
+// two area centres.
+bool EstimateNavPortalPoint(
     const CNavArea *from,
     const CNavArea *to,
     const NavDirType direction,
-    float *heightChange) noexcept {
+    Vector *portal) noexcept {
+    if (from == nullptr || to == nullptr || portal == nullptr) {
+        return false;
+    }
+
     const Vector fromNorthWest = from->GetCorner(NORTH_WEST);
     const Vector fromSouthEast = from->GetCorner(SOUTH_EAST);
     const Vector toNorthWest = to->GetCorner(NORTH_WEST);
     const Vector toSouthEast = to->GetCorner(SOUTH_EAST);
 
-    const Vector &fromCenter = from->GetCenter();
-    const Vector &toCenter = to->GetCenter();
-    if (heightChange != nullptr) {
-        *heightChange = toCenter.z - fromCenter.z;
-    }
-
-    const float minX = std::max(fromNorthWest.x, toNorthWest.x);
-    const float maxX = std::min(fromSouthEast.x, toSouthEast.x);
-    const float minY = std::max(fromNorthWest.y, toNorthWest.y);
-    const float maxY = std::min(fromSouthEast.y, toSouthEast.y);
-
-    if (minX <= maxX && minY <= maxY) {
-        const float x = (minX + maxX) * 0.5f;
-        const float y = (minY + maxY) * 0.5f;
-        float fromEdgeZ = 0.0f;
-        float toEdgeZ = 0.0f;
-        const NavDirType opposite = OppositeNavDirection(direction);
-
-        // These edge heights describe the actual navmesh portal surfaces.
-        // Unlike area-centre heights, they preserve vertical discontinuities
-        // between connected areas such as a ground-to-window ledge traversal.
-        if (opposite != NUM_DIRECTIONS
-            && EstimateNavEdgeHeight(from, direction, x, y, &fromEdgeZ)
-            && EstimateNavEdgeHeight(to, opposite, x, y, &toEdgeZ)) {
-            if (heightChange != nullptr) {
-                *heightChange = toEdgeZ - fromEdgeZ;
-            }
-            // The bot must reach the ledge while still supported by the
-            // source area. The destination-side height belongs to the fall,
-            // not to the steering point at the top of the drop.
-            return Vector(x, y, fromEdgeZ);
+    float x = 0.0f;
+    float y = 0.0f;
+    switch (direction) {
+        case NORTH: {
+            float left = std::max(fromNorthWest.x, toNorthWest.x);
+            float right = std::min(fromSouthEast.x, toSouthEast.x);
+            left = std::clamp(left, fromNorthWest.x, fromSouthEast.x);
+            right = std::clamp(right, fromNorthWest.x, fromSouthEast.x);
+            x = (left + right) * 0.5f;
+            y = fromNorthWest.y;
+            break;
         }
+        case SOUTH: {
+            float left = std::max(fromNorthWest.x, toNorthWest.x);
+            float right = std::min(fromSouthEast.x, toSouthEast.x);
+            left = std::clamp(left, fromNorthWest.x, fromSouthEast.x);
+            right = std::clamp(right, fromNorthWest.x, fromSouthEast.x);
+            x = (left + right) * 0.5f;
+            y = fromSouthEast.y;
+            break;
+        }
+        case EAST: {
+            float top = std::max(fromNorthWest.y, toNorthWest.y);
+            float bottom = std::min(fromSouthEast.y, toSouthEast.y);
+            top = std::clamp(top, fromNorthWest.y, fromSouthEast.y);
+            bottom = std::clamp(bottom, fromNorthWest.y, fromSouthEast.y);
+            x = fromSouthEast.x;
+            y = (top + bottom) * 0.5f;
+            break;
+        }
+        case WEST: {
+            float top = std::max(fromNorthWest.y, toNorthWest.y);
+            float bottom = std::min(fromSouthEast.y, toSouthEast.y);
+            top = std::clamp(top, fromNorthWest.y, fromSouthEast.y);
+            bottom = std::clamp(bottom, fromNorthWest.y, fromSouthEast.y);
+            x = fromNorthWest.x;
+            y = (top + bottom) * 0.5f;
+            break;
+        }
+        default:
+            return false;
     }
 
-    return Vector(
-        (fromCenter.x + toCenter.x) * 0.5f,
-        (fromCenter.y + toCenter.y) * 0.5f,
-        fromCenter.z);
+    float z = 0.0f;
+    if (!EstimateNavEdgeHeight(from, direction, x, y, &z)) {
+        return false;
+    }
+
+    *portal = Vector(x, y, z);
+    return IsFiniteVector(*portal);
+}
+
+bool EstimatePortalCenter(
+    const CNavArea *from,
+    const CNavArea *to,
+    const NavDirType direction,
+    Vector *portal,
+    float *heightChange) noexcept {
+    const NavDirType opposite = OppositeNavDirection(direction);
+    if (opposite == NUM_DIRECTIONS || portal == nullptr || heightChange == nullptr) {
+        return false;
+    }
+
+    Vector fromPortal;
+    Vector toPortal;
+    if (!EstimateNavPortalPoint(from, to, direction, &fromPortal)
+        || !EstimateNavPortalPoint(to, from, opposite, &toPortal)) {
+        return false;
+    }
+
+    *heightChange = toPortal.z - fromPortal.z;
+    *portal = fromPortal;
+    return std::isfinite(*heightChange) && IsFiniteVector(*portal);
 }
 
 cell_t Native_IsCoreReady(SourcePawn::IPluginContext *, const cell_t *) {
@@ -283,6 +327,32 @@ cell_t Native_FindPathFromBot(
     }
 }
 
+cell_t Native_GetNavConnectionInfo(
+    SourcePawn::IPluginContext *context,
+    const cell_t *params) {
+    cell_t *heightChangeCell = nullptr;
+    cell_t *flagsCell = nullptr;
+    if (context == nullptr
+        || context->LocalToPhysAddr(params[3], &heightChangeCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[4], &flagsCell) != SP_ERROR_NONE) {
+        return 0;
+    }
+
+    float heightChange = 0.0f;
+    uint32_t flags = 0;
+    if (!g_TF2RustBots.GetNavConnectionInfo(
+            static_cast<uint32_t>(params[1]),
+            static_cast<uint32_t>(params[2]),
+            &heightChange,
+            &flags)) {
+        return 0;
+    }
+
+    *heightChangeCell = sp_ftoc(heightChange);
+    *flagsCell = static_cast<cell_t>(flags);
+    return 1;
+}
+
 cell_t Native_SetRandomBotGoal(
     SourcePawn::IPluginContext *context,
     const cell_t *params) {
@@ -397,6 +467,7 @@ const sp_nativeinfo_t g_Natives[] = {
     {"TF2RustBots_ClearBotGoal", Native_ClearBotGoal},
     {"TF2RustBots_TickBot", Native_TickBot},
     {"TF2RustBots_FindPathFromBot", Native_FindPathFromBot},
+    {"TF2RustBots_GetNavConnectionInfo", Native_GetNavConnectionInfo},
     {nullptr, nullptr},
 };
 
@@ -666,6 +737,7 @@ bool TF2RustBotsExtension::BuildNavigationSnapshot() noexcept {
 
         std::vector<SpawnAiNavAreaSnapshot> areas;
         std::vector<SpawnAiNavConnectionSnapshot> connections;
+        std::vector<float> connectionHeightChanges;
         areas.reserve(static_cast<size_t>(sourceAreaCount));
 
         for (int areaIndex = 0; areaIndex < sourceAreaCount; ++areaIndex) {
@@ -794,12 +866,13 @@ bool TF2RustBotsExtension::BuildNavigationSnapshot() noexcept {
                     }
 
                     float connectionHeightChange = 0.0f;
-                    const Vector portal = EstimatePortalCenter(
-                        area,
-                        adjacent,
-                        static_cast<NavDirType>(direction),
-                        &connectionHeightChange);
-                    if (!IsFiniteVector(portal) || !std::isfinite(connectionHeightChange)) {
+                    Vector portal;
+                    if (!EstimatePortalCenter(
+                            area,
+                            adjacent,
+                            static_cast<NavDirType>(direction),
+                            &portal,
+                            &connectionHeightChange)) {
                         if (!navSnapshotFailureLogged_) {
                             navSnapshotFailureLogged_ = true;
                             smutils->LogMessage(myself, "Navmesh extraction rejected: invalid portal estimate.");
@@ -829,6 +902,7 @@ bool TF2RustBotsExtension::BuildNavigationSnapshot() noexcept {
                     connection.traversal_cost = traversalCost;
                     connection.portal_center = SpawnAiVec3{portal.x, portal.y, portal.z};
                     connections.push_back(connection);
+                    connectionHeightChanges.push_back(connectionHeightChange);
                 }
             }
 
@@ -843,6 +917,7 @@ bool TF2RustBotsExtension::BuildNavigationSnapshot() noexcept {
 
         navAreasSnapshot_.swap(areas);
         navConnectionsSnapshot_.swap(connections);
+        navConnectionHeightChanges_.swap(connectionHeightChanges);
         navSnapshotGeneration_ = mapGeneration_;
         navSnapshotReady_ = true;
         navSnapshotFailureLogged_ = false;
@@ -1000,6 +1075,33 @@ bool TF2RustBotsExtension::ClearBotGoal(const int client) noexcept {
     registration.hasGoal = false;
     registration.goalPosition = SpawnAiVec3{};
     return hadGoal;
+}
+
+bool TF2RustBotsExtension::GetNavConnectionInfo(
+    const uint32_t fromAreaId,
+    const uint32_t toAreaId,
+    float *heightChange,
+    uint32_t *flags) const noexcept {
+    if (!navSnapshotReady_
+        || navSnapshotGeneration_ != mapGeneration_
+        || heightChange == nullptr
+        || flags == nullptr
+        || navConnectionHeightChanges_.size() != navConnectionsSnapshot_.size()) {
+        return false;
+    }
+
+    // Match Rust's directed edge lookup, which selects the first connection
+    // stored for this source/target pair.
+    for (size_t index = 0; index < navConnectionsSnapshot_.size(); ++index) {
+        const SpawnAiNavConnectionSnapshot &connection = navConnectionsSnapshot_[index];
+        if (connection.from_area_id == fromAreaId
+            && connection.to_area_id == toAreaId) {
+            *heightChange = navConnectionHeightChanges_[index];
+            *flags = connection.flags;
+            return true;
+        }
+    }
+    return false;
 }
 
 SpawnAiStatus TF2RustBotsExtension::FindPathFromBot(
