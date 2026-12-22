@@ -1,8 +1,6 @@
 #include "extension.h"
 
-#include <algorithm>
 #include <cstdio>
-#include <limits>
 
 namespace {
 
@@ -348,7 +346,7 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
     }
 
     BotRegistration &mutableRegistration = bots_[static_cast<size_t>(client)];
-    if (mutableRegistration.updateCount < std::numeric_limits<uint32_t>::max()) {
+    if (mutableRegistration.updateCount != 0xFFFFFFFFu) {
         ++mutableRegistration.updateCount;
     }
 
