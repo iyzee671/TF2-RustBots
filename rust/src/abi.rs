@@ -3,7 +3,7 @@
 //! Keep field order, integer widths, pointer constness and repr(C) in sync
 //! with the header. Do not put Rust-owned containers or engine objects here.
 
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 pub const MAX_BOTS_PER_TICK: u32 = 64;
 pub const MAX_PLAYERS: u32 = 128;
 pub const MAX_NAV_AREAS: u32 = 65_536;
@@ -15,6 +15,10 @@ pub const STATUS_ABI_MISMATCH: i32 = 2;
 pub const STATUS_BUFFER_TOO_SMALL: i32 = 3;
 pub const STATUS_INVALID_DATA: i32 = 4;
 pub const STATUS_INTERNAL_ERROR: i32 = 5;
+pub const STATUS_NO_NAVIGATION: i32 = 6;
+pub const STATUS_POSITION_NOT_ON_NAV: i32 = 7;
+pub const STATUS_NO_PATH: i32 = 8;
+pub const STATUS_EXPANSION_LIMIT: i32 = 9;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
