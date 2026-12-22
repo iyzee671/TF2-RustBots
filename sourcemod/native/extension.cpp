@@ -271,7 +271,10 @@ bool TF2RustBotsExtension::InitializeNavMeshAccess() noexcept {
 
     char error[512]{};
     if (!gameconfs->LoadGameConfigFile("tf2_rustbots", &navGameConfig_, error, sizeof(error))) {
-        navGameConfig_ = nullptr;
+        if (navGameConfig_ != nullptr) {
+            gameconfs->CloseGameConfigFile(navGameConfig_);
+            navGameConfig_ = nullptr;
+        }
         smutils->LogMessage(
             myself,
             "Navmesh lookup disabled: could not load gamedata/tf2_rustbots.txt (%s).",
