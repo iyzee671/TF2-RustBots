@@ -43,7 +43,8 @@ native bool TF2RustBots_GetNavConnectionInfo(
     int fromAreaId,
     int toAreaId,
     float &heightChange,
-    int &flags);
+    int &flags,
+    float portalCenter[3]);
 
 #define TF2RB_NAV_CONNECTION_JUMP_UP (1 << 0)
 #define TF2RB_NAV_CONNECTION_DROP_DOWN (1 << 1)
