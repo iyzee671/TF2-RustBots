@@ -246,7 +246,7 @@ impl PortalFollower {
 /// How much progress the active portal has made during the current
 /// observation window. One failed window is treated as a stall; two
 /// consecutive failed windows are required before recovery may run.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProgressStatus {
     Tracking,
     Progressed,
@@ -356,7 +356,7 @@ impl ProgressTracker {
 
 /// Recovery requests are decisions for the future runtime adapter. This
 /// module does not issue engine commands or perform a path search itself.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum RecoveryDirective {
     None,
     WaitForGrounded,
