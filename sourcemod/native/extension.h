@@ -29,6 +29,8 @@ public:
     bool UnregisterBot(int client) noexcept;
     bool IsBotRegistered(int client) const noexcept;
     uint32_t GetBotUpdateCount(int client) const noexcept;
+    bool SetBotGoal(int client, SpawnAiVec3 goalPosition) noexcept;
+    bool ClearBotGoal(int client) noexcept;
 
     SpawnAiStatus FindPathFromBot(
         int client,
@@ -45,7 +47,8 @@ public:
         int client,
         int classId,
         uint64_t serverTick,
-        double gameTimeSeconds) noexcept;
+        double gameTimeSeconds,
+        SpawnAiAction *actionOut) noexcept;
 
 private:
     struct BotRegistration {
@@ -57,6 +60,8 @@ private:
         double previousSampleTime = 0.0;
         bool hasPreviousSample = false;
         bool failureLogged = false;
+        bool hasGoal = false;
+        SpawnAiVec3 goalPosition{};
     };
 
     static constexpr size_t kMaxTrackedClients = SPAWN_AI_MAX_PLAYERS + 1;
