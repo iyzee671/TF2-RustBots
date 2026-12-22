@@ -29,6 +29,18 @@ public:
         std::uint32_t action_capacity,
         std::uint32_t *action_count) noexcept;
 
+    SpawnAiStatus FindPath(
+        std::uint32_t map_generation,
+        SpawnAiVec3 start_position,
+        SpawnAiVec3 goal_position,
+        float max_snap_distance,
+        std::uint32_t max_expansions,
+        std::uint32_t *path_area_ids,
+        std::uint32_t path_capacity,
+        std::uint32_t *path_count,
+        std::uint32_t *start_area_id,
+        std::uint32_t *goal_area_id) noexcept;
+
 private:
     SpawnAiContext *context_ = nullptr;
 };
