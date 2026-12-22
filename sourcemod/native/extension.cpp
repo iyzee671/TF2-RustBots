@@ -52,6 +52,7 @@ bool IsFiniteVector(const Vector &value) noexcept {
 
 constexpr float kNavStepHeight = 18.0f;
 constexpr float kNavSingleJumpHeight = 41.8f;
+constexpr float kNavDeathDropHeight = 1000.0f;
 
 NavDirType OppositeNavDirection(const NavDirType direction) noexcept {
     switch (direction) {
@@ -152,14 +153,17 @@ Vector EstimatePortalCenter(
             if (heightChange != nullptr) {
                 *heightChange = toEdgeZ - fromEdgeZ;
             }
-            return Vector(x, y, (fromEdgeZ + toEdgeZ) * 0.5f);
+            // The bot must reach the ledge while still supported by the
+            // source area. The destination-side height belongs to the fall,
+            // not to the steering point at the top of the drop.
+            return Vector(x, y, fromEdgeZ);
         }
     }
 
     return Vector(
         (fromCenter.x + toCenter.x) * 0.5f,
         (fromCenter.y + toCenter.y) * 0.5f,
-        (fromCenter.z + toCenter.z) * 0.5f);
+        fromCenter.z);
 }
 
 cell_t Native_IsCoreReady(SourcePawn::IPluginContext *, const cell_t *) {
@@ -807,9 +811,20 @@ bool TF2RustBotsExtension::BuildNavigationSnapshot() noexcept {
                     connection.struct_size = static_cast<uint32_t>(sizeof(connection));
                     connection.from_area_id = area->GetID();
                     connection.to_area_id = adjacent->GetID();
-                    if (connectionHeightChange > kNavStepHeight
-                        && connectionHeightChange <= kNavSingleJumpHeight) {
+                    // Mirror TF2's CTFBotPathCost policy for each directed
+                    // adjacency. A rise at/above max jump height is impossible
+                    // for this walking/jumping controller; a smaller rise
+                    // needs a jump. Downward transitions remain valid (and are
+                    // marked so Rust does not funnel or jump across the ledge),
+                    // unless the fall exceeds TF2's death-drop height.
+                    if (connectionHeightChange >= kNavSingleJumpHeight) {
+                        connection.flags |= SPAWN_AI_NAV_CONNECTION_UNTRAVERSABLE_UP;
+                    } else if (connectionHeightChange >= kNavStepHeight) {
                         connection.flags |= SPAWN_AI_NAV_CONNECTION_JUMP_UP;
+                    } else if (connectionHeightChange < -kNavDeathDropHeight) {
+                        connection.flags |= SPAWN_AI_NAV_CONNECTION_UNTRAVERSABLE_DROP;
+                    } else if (connectionHeightChange < -kNavStepHeight) {
+                        connection.flags |= SPAWN_AI_NAV_CONNECTION_DROP_DOWN;
                     }
                     connection.traversal_cost = traversalCost;
                     connection.portal_center = SpawnAiVec3{portal.x, portal.y, portal.z};
