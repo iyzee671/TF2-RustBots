@@ -1,6 +1,9 @@
 #include "extension.h"
 
+#include <cmath>
 #include <cstdio>
+
+#include <game/server/iplayerinfo.h>
 
 namespace {
 
@@ -28,49 +31,14 @@ cell_t Native_GetBotUpdateCount(SourcePawn::IPluginContext *, const cell_t *para
     return static_cast<cell_t>(g_TF2RustBots.GetBotUpdateCount(params[1]));
 }
 
-bool ReadVector(
-    SourcePawn::IPluginContext *context,
-    cell_t localAddress,
-    SpawnAiVec3 &value) {
-    cell_t *cells = nullptr;
-    if (context == nullptr
-        || context->LocalToPhysAddr(localAddress, &cells) != SP_ERROR_NONE
-        || cells == nullptr) {
-        return false;
-    }
-
-    value.x = sp_ctof(cells[0]);
-    value.y = sp_ctof(cells[1]);
-    value.z = sp_ctof(cells[2]);
-    return true;
-}
-
-cell_t Native_ProcessBotCommand(
-    SourcePawn::IPluginContext *context,
+cell_t Native_TickBot(
+    SourcePawn::IPluginContext *,
     const cell_t *params) {
-    SpawnAiVec3 origin{};
-    SpawnAiVec3 velocity{};
-    SpawnAiVec3 eyeAngles{};
-
-    if (!ReadVector(context, params[2], origin)
-        || !ReadVector(context, params[3], velocity)
-        || !ReadVector(context, params[4], eyeAngles)) {
-        return SPAWN_AI_STATUS_INVALID_ARGUMENT;
-    }
-
     const SpawnAiStatus status = g_TF2RustBots.ProcessBotCommand(
         params[1],
-        origin,
-        velocity,
-        eyeAngles,
-        params[5],
-        params[6],
-        params[7],
-        params[8],
-        params[9] != 0,
-        static_cast<uint64_t>(static_cast<uint32_t>(params[10])),
-        static_cast<double>(sp_ctof(params[11])));
-
+        params[2],
+        static_cast<uint64_t>(static_cast<uint32_t>(params[3])),
+        static_cast<double>(sp_ctof(params[4])));
     return static_cast<cell_t>(status);
 }
 
@@ -81,7 +49,7 @@ const sp_nativeinfo_t g_Natives[] = {
     {"TF2RustBots_UnregisterBot", Native_UnregisterBot},
     {"TF2RustBots_IsBotRegistered", Native_IsBotRegistered},
     {"TF2RustBots_GetBotUpdateCount", Native_GetBotUpdateCount},
-    {"TF2RustBots_ProcessBotCommand", Native_ProcessBotCommand},
+    {"TF2RustBots_TickBot", Native_TickBot},
     {nullptr, nullptr},
 };
 
@@ -267,26 +235,88 @@ uint32_t TF2RustBotsExtension::GetBotUpdateCount(const int client) const noexcep
 
 SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
     const int client,
-    const SpawnAiVec3 &origin,
-    const SpawnAiVec3 &velocity,
-    const SpawnAiVec3 &eyeAngles,
-    const int team,
     const int classId,
-    const int health,
-    const int maxHealth,
-    const bool alive,
     const uint64_t serverTick,
     const double gameTimeSeconds) noexcept {
-    if (!IsBotRegistered(client)) {
+    if (!IsBotRegistered(client)
+        || classId < 0
+        || classId > 9
+        || !std::isfinite(gameTimeSeconds)) {
         return SPAWN_AI_STATUS_INVALID_ARGUMENT;
     }
 
     SourceMod::IGamePlayer *gamePlayer = GetCurrentGamePlayer(client);
-    if (gamePlayer == nullptr) {
+    if (gamePlayer == nullptr
+        || !gamePlayer->IsConnected()
+        || !gamePlayer->IsInGame()
+        || !gamePlayer->IsFakeClient()) {
         return SPAWN_AI_STATUS_INVALID_ARGUMENT;
     }
 
-    const BotRegistration &registration = bots_[static_cast<size_t>(client)];
+    IPlayerInfo *playerInfo = gamePlayer->GetPlayerInfo();
+    if (playerInfo == nullptr
+        || !playerInfo->IsConnected()
+        || !playerInfo->IsPlayer()
+        || !playerInfo->IsFakeClient()) {
+        return SPAWN_AI_STATUS_INVALID_DATA;
+    }
+
+    const Vector nativeOrigin = playerInfo->GetAbsOrigin();
+    const CBotCmd lastCommand = playerInfo->GetLastUserCommand();
+
+    const SpawnAiVec3 origin{
+        nativeOrigin.x,
+        nativeOrigin.y,
+        nativeOrigin.z
+    };
+    const SpawnAiVec3 eyeAngles{
+        lastCommand.viewangles.x,
+        lastCommand.viewangles.y,
+        lastCommand.viewangles.z
+    };
+
+    if (!std::isfinite(origin.x)
+        || !std::isfinite(origin.y)
+        || !std::isfinite(origin.z)
+        || !std::isfinite(eyeAngles.x)
+        || !std::isfinite(eyeAngles.y)
+        || !std::isfinite(eyeAngles.z)) {
+        return SPAWN_AI_STATUS_INVALID_DATA;
+    }
+
+    BotRegistration &registration = bots_[static_cast<size_t>(client)];
+    SpawnAiVec3 velocity{};
+
+    // IPlayerInfo intentionally exposes position but not physical velocity.
+    // Estimate it from successive native position samples without touching
+    // entity memory or passing engine-owned data across the C ABI.
+    if (registration.hasPreviousSample) {
+        const double deltaTime = gameTimeSeconds - registration.previousSampleTime;
+        if (deltaTime >= 0.001 && deltaTime <= 0.25) {
+            const float dx = origin.x - registration.previousOrigin.x;
+            const float dy = origin.y - registration.previousOrigin.y;
+            const float dz = origin.z - registration.previousOrigin.z;
+            const float speedSquared = (dx * dx + dy * dy + dz * dz)
+                / static_cast<float>(deltaTime * deltaTime);
+
+            // Ignore discontinuities such as teleports rather than reporting
+            // an implausibly large velocity to the AI core.
+            constexpr float kMaximumEstimatedSpeed = 3000.0f;
+            if (std::isfinite(speedSquared)
+                && speedSquared <= kMaximumEstimatedSpeed * kMaximumEstimatedSpeed) {
+                const float inverseDeltaTime = 1.0f / static_cast<float>(deltaTime);
+                velocity.x = dx * inverseDeltaTime;
+                velocity.y = dy * inverseDeltaTime;
+                velocity.z = dz * inverseDeltaTime;
+            }
+        }
+    }
+
+    const int health = playerInfo->GetHealth();
+    const int reportedMaxHealth = playerInfo->GetMaxHealth();
+    const int maxHealth = reportedMaxHealth > 0 ? reportedMaxHealth : health;
+    const bool alive = !playerInfo->IsDead();
+    const int team = playerInfo->GetTeamIndex();
 
     SpawnAiPlayerSnapshot player{};
     player.struct_size = static_cast<uint32_t>(sizeof(player));
@@ -336,18 +366,20 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
         return status;
     }
 
-    // Stage 3 is deliberately a read-only command pipeline. Do not alter a
-    // user command until a later milestone explicitly implements and tests
-    // action application on the SourceMod main thread.
+    // Stage 4A still uses a read-only command pipeline. Do not alter user
+    // commands until action application is implemented and tested separately.
     if (actionCount != 1
         || action.entity_index != static_cast<uint32_t>(client)
         || action.flags != 0) {
         return SPAWN_AI_STATUS_INVALID_DATA;
     }
 
-    BotRegistration &mutableRegistration = bots_[static_cast<size_t>(client)];
-    if (mutableRegistration.updateCount != 0xFFFFFFFFu) {
-        ++mutableRegistration.updateCount;
+    registration.previousOrigin = origin;
+    registration.previousSampleTime = gameTimeSeconds;
+    registration.hasPreviousSample = true;
+
+    if (registration.updateCount != 0xFFFFFFFFu) {
+        ++registration.updateCount;
     }
 
     return SPAWN_AI_STATUS_OK;
