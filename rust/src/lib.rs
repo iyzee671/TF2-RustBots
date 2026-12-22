@@ -16,6 +16,20 @@ use abi::{
     SPAWN_AI_PLAYER_GROUNDED, SPAWN_AI_NAV_JUMP,
     SPAWN_AI_ACTION_SET_BUTTONS, SPAWN_AI_ACTION_SET_MOVEMENT,
     SPAWN_AI_ACTION_SET_VIEW_ANGLES,
+    SPAWN_AI_DEBUG_MOVING,
+    SPAWN_AI_DEBUG_FAILED_LATCHED,
+    SPAWN_AI_DEBUG_GOAL_AREA_NOT_FOUND,
+    SPAWN_AI_DEBUG_CURRENT_AREA_NOT_FOUND,
+    SPAWN_AI_DEBUG_INITIAL_ROUTE_FAILED,
+    SPAWN_AI_DEBUG_REBUILD_ROUTE_FAILED,
+    SPAWN_AI_DEBUG_STEERING_TARGET_REBUILD_FAILED,
+    SPAWN_AI_DEBUG_STEERING_TARGET_MISSING,
+    SPAWN_AI_DEBUG_GOAL_REACHED,
+    SPAWN_AI_DEBUG_REACHED_HOLD,
+    SPAWN_AI_DEBUG_TARGET_AT_POSITION,
+    SPAWN_AI_DEBUG_STUCK_JUMP,
+    SPAWN_AI_DEBUG_STUCK_REPLANNED,
+    SPAWN_AI_DEBUG_NO_ALTERNATE_ROUTE,
 };
 use core::mem::size_of;
 use navigation::NavGraph;
@@ -127,6 +141,7 @@ impl SpawnAiContext {
         }
 
         if state.failed {
+            action.navigation_debug_reason = SPAWN_AI_DEBUG_FAILED_LATCHED;
             return action;
         }
 
@@ -136,6 +151,7 @@ impl SpawnAiContext {
                 BOT_NAV_SNAP_DISTANCE,
             ) else {
                 state.failed = true;
+                action.navigation_debug_reason = SPAWN_AI_DEBUG_GOAL_AREA_NOT_FOUND;
                 return action;
             };
             state.goal_area_id = goal_area_id;
@@ -145,6 +161,7 @@ impl SpawnAiContext {
             player.origin,
             BOT_NAV_SNAP_DISTANCE,
         ) else {
+            action.navigation_debug_reason = SPAWN_AI_DEBUG_CURRENT_AREA_NOT_FOUND;
             return action;
         };
         let mut current_area_id = nearest_area_id;
@@ -152,6 +169,7 @@ impl SpawnAiContext {
         if state.route.is_empty() {
             if !rebuild_bot_route(graph, state, current_area_id) {
                 state.failed = true;
+                action.navigation_debug_reason = SPAWN_AI_DEBUG_INITIAL_ROUTE_FAILED;
                 return action;
             }
         }
@@ -241,6 +259,7 @@ impl SpawnAiContext {
                         state.has_route_position = true;
                         if !rebuild_bot_route(graph, state, nearest_area_id) {
                             state.failed = true;
+                            action.navigation_debug_reason = SPAWN_AI_DEBUG_REBUILD_ROUTE_FAILED;
                             return action;
                         }
                         current_area_id = nearest_area_id;
@@ -251,6 +270,7 @@ impl SpawnAiContext {
                     state.has_route_position = true;
                     if !rebuild_bot_route(graph, state, nearest_area_id) {
                         state.failed = true;
+                        action.navigation_debug_reason = SPAWN_AI_DEBUG_REBUILD_ROUTE_FAILED;
                         return action;
                     }
                     current_area_id = nearest_area_id;
@@ -271,6 +291,7 @@ impl SpawnAiContext {
                 // Rebuild once from the currently accepted area before failing.
                 if !rebuild_bot_route(graph, state, current_area_id) {
                     state.failed = true;
+                    action.navigation_debug_reason = SPAWN_AI_DEBUG_STEERING_TARGET_REBUILD_FAILED;
                     return action;
                 }
                 match graph.route_lookahead_target(
@@ -288,6 +309,7 @@ impl SpawnAiContext {
                     }
                     None => {
                         state.failed = true;
+                        action.navigation_debug_reason = SPAWN_AI_DEBUG_STEERING_TARGET_MISSING;
                         return action;
                     }
                 }
@@ -306,6 +328,7 @@ impl SpawnAiContext {
             && dz.abs() <= 64.0
         {
             state.reached = true;
+            action.navigation_debug_reason = SPAWN_AI_DEBUG_GOAL_REACHED;
             return action;
         }
 
@@ -315,6 +338,7 @@ impl SpawnAiContext {
             if horizontal_distance <= BOT_NAV_GOAL_TOLERANCE * 1.75
                 && dz.abs() <= 96.0
             {
+                action.navigation_debug_reason = SPAWN_AI_DEBUG_REACHED_HOLD;
                 return action;
             }
             state.reached = false;
@@ -322,6 +346,7 @@ impl SpawnAiContext {
 
         let has_horizontal_target = horizontal_distance > 0.5;
         if !has_horizontal_target && dz.abs() <= 0.5 {
+            action.navigation_debug_reason = SPAWN_AI_DEBUG_TARGET_AT_POSITION;
             return action;
         }
 
@@ -384,6 +409,7 @@ impl SpawnAiContext {
                     action.buttons = BOT_NAV_BUTTON_JUMP;
                     state.stuck_jump_attempts += 1;
                 }
+                action.navigation_debug_reason = SPAWN_AI_DEBUG_STUCK_JUMP;
                 return action;
             }
 
@@ -406,12 +432,16 @@ impl SpawnAiContext {
                     state.best_progress_distance = horizontal_distance;
                     state.last_progress_time = game_time_seconds;
                     state.stuck_jump_attempts = 0;
-                    return stopped_action(bot.entity_index);
+                    let mut stopped = stopped_action(bot.entity_index);
+                    stopped.navigation_debug_reason = SPAWN_AI_DEBUG_STUCK_REPLANNED;
+                    return stopped;
                 }
             }
 
             state.failed = true;
-            return stopped_action(bot.entity_index);
+            let mut stopped = stopped_action(bot.entity_index);
+            stopped.navigation_debug_reason = SPAWN_AI_DEBUG_NO_ALTERNATE_ROUTE;
+            return stopped;
         }
 
         // Navmesh jump areas are traversal hints. Pulse IN_JUMP once when the
@@ -442,6 +472,7 @@ impl SpawnAiContext {
                 }
             }
         }
+        action.navigation_debug_reason = SPAWN_AI_DEBUG_MOVING;
         action
     }
 
