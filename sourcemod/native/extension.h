@@ -30,6 +30,17 @@ public:
     bool IsBotRegistered(int client) const noexcept;
     uint32_t GetBotUpdateCount(int client) const noexcept;
 
+    SpawnAiStatus FindPathFromBot(
+        int client,
+        SpawnAiVec3 goalPosition,
+        float maxSnapDistance,
+        uint32_t maxExpansions,
+        uint32_t *pathAreaIds,
+        uint32_t pathCapacity,
+        uint32_t *pathCount,
+        uint32_t *startAreaId,
+        uint32_t *goalAreaId) noexcept;
+
     SpawnAiStatus ProcessBotCommand(
         int client,
         int classId,
