@@ -207,6 +207,21 @@ SpawnAiStatus spawn_ai_find_path(
     uint32_t *start_area_id,
     uint32_t *goal_area_id);
 
+/*
+ * Select a pseudo-random area centre reachable from start_position through
+ * directed navmesh connections. The preferred XY distance band is used when
+ * possible; smaller maps fall back to another reachable area.
+ */
+SpawnAiStatus spawn_ai_pick_random_goal(
+    SpawnAiContext *context,
+    uint32_t map_generation,
+    SpawnAiVec3 start_position,
+    float min_distance,
+    float max_distance,
+    uint64_t random_seed,
+    SpawnAiVec3 *goal_position,
+    uint32_t *goal_area_id);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
