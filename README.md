@@ -201,7 +201,7 @@ The `path` command is diagnostic only. To move a bot manually, assign a destinat
 | Grounded single-jump traversal for jump-marked areas and upward navmesh edge discontinuities | Implemented in 0.9.0; Rust and ABI smoke tests added; live test pending |
 | Random reachable navmesh goal selection | Implemented in Rust/C++ with Rust tests and linked ABI smoke coverage |
 | Automatic random navmesh wandering | Implemented in SourcePawn as opt-in `sm_rustbots_wander`; local plugin compilation and live TF2 verification pending |
-| Curved-corridor steering and stair route stability | Implemented in 0.13.0; Rust funnel, stacked-floor and route-anchor tests added; live Harvest verification pending |
+| Curved-corridor steering and stair route stability | Implemented in 0.13.0; funnel, stacked-floor, stair-anchor and vertical-portal regression tests pass on Windows and Linux CI; live Harvest verification pending |
 | Physical obstacle avoidance / trace-based steering | Not implemented; current recovery reroutes over alternate navmesh connections only |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
