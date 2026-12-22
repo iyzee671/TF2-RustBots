@@ -1255,6 +1255,58 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_floor_beneath_stairs_does_not_replace_route_anchor() {
+        let mut stair_area = navigation_test_area(10, 0, 1, 0.0, 0.0);
+        stair_area.center.z = 16.0;
+        stair_area.half_width = 64.0;
+        stair_area.half_depth = 64.0;
+
+        let mut upper_area = navigation_test_area(20, 1, 0, 128.0, 0.0);
+        upper_area.center.z = 32.0;
+        upper_area.half_width = 64.0;
+        upper_area.half_depth = 64.0;
+
+        // A broad lower floor overlaps the staircase in XY, but is not part
+        // of the bot's intended route to the upper landing.
+        let mut lower_floor = navigation_test_area(30, 1, 0, 0.0, 0.0);
+        lower_floor.center.z = 0.0;
+        lower_floor.half_width = 128.0;
+        lower_floor.half_depth = 128.0;
+
+        let connection = SpawnAiNavConnectionSnapshot {
+            struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+            from_area_id: 10,
+            to_area_id: 20,
+            flags: 0,
+            traversal_cost: 128.0,
+            portal_center: abi::SpawnAiVec3 { x: 64.0, y: 0.0, z: 24.0 },
+        };
+        let mut context = SpawnAiContext::new();
+        context.update_navigation(1, &[stair_area, upper_area, lower_floor], &[connection])
+            .unwrap();
+
+        let mut bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        bot.goal_position = abi::SpawnAiVec3 { x: 128.0, y: 0.0, z: 32.0 };
+        let mut on_stairs = navigation_test_player(16.0, 77);
+        on_stairs.flags |= SPAWN_AI_PLAYER_GROUNDED;
+
+        let first = context.action_for_bot(&bot, Some(&on_stairs), 1.0);
+        assert!(first.forward_move > 0.0);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().route, vec![10, 20]);
+
+        // The player is snapped by vertical distance to the lower floor now,
+        // but remains close to the active stair-area footprint. Keep the
+        // upper-landing route instead of replanning through the underfloor.
+        let mut lower_snap = on_stairs;
+        lower_snap.origin.z = 0.0;
+        let second = context.action_for_bot(&bot, Some(&lower_snap), 1.1);
+        assert!(second.forward_move > 0.0);
+        let state = context.bot_navigation.get(&2).unwrap();
+        assert_eq!(state.route, vec![10, 20]);
+        assert_eq!(state.last_current_area, Some(10));
+    }
+
+    #[test]
     fn vertical_jump_motion_does_not_prevent_stuck_recovery() {
         let mut context = navigation_detour_context();
         let bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
