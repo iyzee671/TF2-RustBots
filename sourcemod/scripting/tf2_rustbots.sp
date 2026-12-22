@@ -101,18 +101,26 @@ public void OnPluginStart()
         true,
         1.0);
 
-    g_PathBeamSprite = PrecacheModel("materials/sprites/laserbeam.vmt", true);
-    if (g_PathBeamSprite <= 0)
-    {
-        LogError("[TF2-RustBots] Could not precache laserbeam sprite; path visualization is unavailable.");
-    }
-
     CreateTimer(1.0, Timer_AutoWander, _, TIMER_REPEAT);
     CreateTimer(TF2RB_PATH_VISUALIZE_INTERVAL, Timer_VisualizeBotPaths, _, TIMER_REPEAT);
 
     PrintToServer(
         "[TF2-RustBots] Stage 4G ready; ABI %d. Use sm_rustbots_add, sm_rustbots_goto or sm_rustbots_wander.",
         TF2RustBots_GetAbiVersion());
+}
+
+public void OnMapStart()
+{
+    PrecachePathBeamSprite();
+}
+
+void PrecachePathBeamSprite()
+{
+    g_PathBeamSprite = PrecacheModel("materials/sprites/laserbeam.vmt", true);
+    if (g_PathBeamSprite <= 0)
+    {
+        LogError("[TF2-RustBots] Could not precache laserbeam sprite; path visualization is unavailable.");
+    }
 }
 
 public void OnPluginEnd()
