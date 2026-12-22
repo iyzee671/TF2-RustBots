@@ -13,6 +13,7 @@ use std::collections::{BinaryHeap, HashMap};
 
 const NAV_AREA_BLOCKED: u32 = 1 << 0;
 const NAV_AREA_JUMP: u32 = 1 << 2;
+const NAV_CONNECTION_JUMP_UP: u32 = crate::abi::SPAWN_AI_NAV_CONNECTION_JUMP_UP;
 const COST_EPSILON: f32 = 0.000_01;
 
 #[derive(Clone, Copy, Debug)]
@@ -352,7 +353,14 @@ impl NavGraph {
         let Some(&to_index) = self.area_index.get(&to_area_id) else {
             return false;
         };
-        (self.nodes[from_index].flags | self.nodes[to_index].flags) & NAV_AREA_JUMP != 0
+        let edge_requires_jump = self.nodes[from_index]
+            .edges
+            .iter()
+            .find(|edge| self.nodes[edge.to].id == to_area_id)
+            .map(|edge| edge.flags & NAV_CONNECTION_JUMP_UP != 0)
+            .unwrap_or(false);
+        edge_requires_jump
+            || (self.nodes[from_index].flags | self.nodes[to_index].flags) & NAV_AREA_JUMP != 0
     }
 
     /// Find a shortest weighted path using A*. The expansion limit prevents a
@@ -554,6 +562,21 @@ mod tests {
         let portal = graph.transition_portal_center(10, 20).expect("portal exists");
         assert!((portal.x - 0.5).abs() < 0.001);
         assert_eq!(portal.y, 0.0);
+    }
+
+    #[test]
+    fn jump_transition_uses_directed_edge_height_discontinuity_flag() {
+        let areas = [
+            area(10, 0, 1, 0.0, 0.0, 0),
+            area(20, 1, 0, 100.0, 0.0, 0),
+        ];
+        let mut jump_connection = connection(10, 20, 100.0);
+        jump_connection.flags = NAV_CONNECTION_JUMP_UP;
+        let graph = NavGraph::from_snapshot(&areas, &[jump_connection])
+            .expect("valid jump connection");
+
+        assert!(graph.transition_requires_jump(10, 20));
+        assert!(!graph.transition_requires_jump(20, 10));
     }
 
     #[test]
