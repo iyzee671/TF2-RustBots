@@ -2,6 +2,7 @@
 
 mod abi;
 mod navigation;
+#[allow(dead_code)] // Removed when Navigation V2 is connected to runtime movement.
 mod navigation_v2;
 
 use abi::{
