@@ -793,7 +793,7 @@ fn funnel_first_corner(
     end: Vec3,
     portals: &[(Vec3, Vec3)],
 ) -> Vec3 {
-    let mut apex = start;
+    let apex = start;
     let mut left = start;
     let mut right = start;
 
