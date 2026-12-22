@@ -46,6 +46,8 @@ struct BotNavigationState {
     stuck_jump_attempts: u8,
     progress_transition: Option<(u32, u32)>,
     best_progress_distance: f32,
+    last_route_position: abi::SpawnAiVec3,
+    has_route_position: bool,
     last_progress_time: f64,
     has_progress_sample: bool,
     failed: bool,
@@ -139,12 +141,13 @@ impl SpawnAiContext {
             state.goal_area_id = goal_area_id;
         }
 
-        let Some(current_area_id) = graph.find_nearest_area(
+        let Some(nearest_area_id) = graph.find_nearest_area(
             player.origin,
             BOT_NAV_SNAP_DISTANCE,
         ) else {
             return action;
         };
+        let mut current_area_id = nearest_area_id;
 
         if state.route.is_empty() {
             if !rebuild_bot_route(graph, state, current_area_id) {
@@ -153,26 +156,50 @@ impl SpawnAiContext {
             }
         }
 
-        match state.route.iter().position(|area_id| *area_id == current_area_id) {
+        let moved_from_route_anchor = !state.has_route_position
+            || horizontal_distance_squared(state.last_route_position, player.origin)
+                >= BOT_NAV_PROGRESS_DISTANCE * BOT_NAV_PROGRESS_DISTANCE;
+        let area_change_is_real = moved_from_route_anchor
+            || player.flags & SPAWN_AI_PLAYER_GROUNDED != 0;
+
+        match state.route.iter().position(|area_id| *area_id == nearest_area_id) {
             Some(route_index) => {
-                state.next_area_index = state.next_area_index.max(route_index + 1);
-                if state.last_current_area != Some(current_area_id) {
-                    // The nearest-area result can change during a vertical jump
-                    // arc. Reset jump-hint bookkeeping, but let horizontal
-                    // progress tracking decide whether the bot actually advanced.
-                    state.jump_attempted_transition = None;
+                if !state.has_route_position {
+                    state.last_route_position = player.origin;
+                    state.has_route_position = true;
+                    state.last_current_area = Some(nearest_area_id);
+                    state.next_area_index = state.next_area_index.max(route_index + 1);
+                } else if state.last_current_area != Some(nearest_area_id) {
+                    if area_change_is_real {
+                        // Only accept a new route area when the bot has moved
+                        // horizontally or has landed there. Airborne height
+                        // snapping must not advance or reset the active route.
+                        state.last_current_area = Some(nearest_area_id);
+                        state.last_route_position = player.origin;
+                        state.next_area_index = state.next_area_index.max(route_index + 1);
+                        state.jump_attempted_transition = None;
+                    } else if let Some(route_anchor) = state.last_current_area {
+                        current_area_id = route_anchor;
+                    }
+                } else {
+                    state.next_area_index = state.next_area_index.max(route_index + 1);
                 }
-                state.last_current_area = Some(current_area_id);
             }
             None => {
-                // Replan only when the bot actually enters a different area.
-                // This prevents a per-command A* retry loop when it is off-route.
-                if state.last_current_area != Some(current_area_id) {
-                    state.last_current_area = Some(current_area_id);
-                    if !rebuild_bot_route(graph, state, current_area_id) {
+                // During a jump arc, the nearest area may briefly be an
+                // overlapping off-route area. Ignore that snap unless the bot
+                // has made horizontal progress or landed; otherwise it can
+                // replace the planned route on every vertical movement.
+                if area_change_is_real {
+                    state.last_current_area = Some(nearest_area_id);
+                    state.last_route_position = player.origin;
+                    state.has_route_position = true;
+                    if !rebuild_bot_route(graph, state, nearest_area_id) {
                         state.failed = true;
                         return action;
                     }
+                } else if let Some(route_anchor) = state.last_current_area {
+                    current_area_id = route_anchor;
                 } else {
                     return action;
                 }
@@ -405,6 +432,12 @@ fn distance_squared(a: abi::SpawnAiVec3, b: abi::SpawnAiVec3) -> f32 {
     let dy = a.y - b.y;
     let dz = a.z - b.z;
     dx * dx + dy * dy + dz * dz
+}
+
+fn horizontal_distance_squared(a: abi::SpawnAiVec3, b: abi::SpawnAiVec3) -> f32 {
+    let dx = a.x - b.x;
+    let dy = a.y - b.y;
+    dx * dx + dy * dy
 }
 
 fn normalize_yaw(mut yaw: f32) -> f32 {
