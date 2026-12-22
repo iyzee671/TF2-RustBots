@@ -184,7 +184,7 @@ The `path` command is diagnostic only. To move a bot, assign a destination with 
 | Progress-based stuck detection, jump-first recovery and alternate-edge rerouting | Implemented in 0.11.0; regression test ensures vertical jump arcs do not suppress jump attempts and A* fallback |
 | SourcePawn movement action application and goto/stop commands | Live-tested: ordinary walking and stuck rerouting |
 | Grounded single-jump traversal for jump-marked areas and upward navmesh edge discontinuities | Implemented in 0.9.0; Rust and ABI smoke tests added; live test pending |
-| Jump-first stuck recovery | Implemented in 0.11.0; vertical-motion regression test added; CI and live Harvest verification pending |
+| Jump-first stuck recovery | Implemented in 0.11.0; vertical-motion, nav-area snap and vertical-only portal regression tests pass on Windows and Linux CI; live Harvest verification pending |
 | Physical obstacle avoidance / trace-based steering | Not implemented; current recovery reroutes over alternate navmesh connections only |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
