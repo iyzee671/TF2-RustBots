@@ -227,12 +227,14 @@ better routes remain available. Within a portal, lane preference is blended
 only when the already-inset safe opening is sufficiently wide; narrow
 doorways retain the centred target.
 
-The V2 runtime interpolates steering targets, rate-limits yaw changes to
-540 degrees per second, and eases movement-speed changes through turns. The
-existing SourcePawn local hull avoidance remains the final short-range
-collision correction, but its yaw offsets are also rate-limited instead of
-snapping between trace samples. Portal crossing, jump actions, progress
-measurement and temporary blocked-edge recovery remain unchanged.
+The V2 runtime interpolates steering targets with a 0.04-second response,
+rate-limits yaw changes to 540 degrees per second, and brakes more strongly
+for sharper turns. Per-bot lane preference is capped to an 18-unit physical
+shift. SourcePawn local hull avoidance remains the final short-range collision
+correction; it now considers offsets only up to 30 degrees, prefers the
+smallest correction that clears the hull, and rate-limits correction changes
+to 300 degrees per second. Portal crossing, jump actions, progress measurement
+and temporary blocked-edge recovery remain unchanged.
 
 Rust tests cover left/right selection in equivalent corridors, wide-versus-
 narrow portal lane selection, time-based target interpolation, yaw wrap-around
@@ -383,7 +385,7 @@ The `path` command is diagnostic only. `sm_rustbots_navigation_v2` defaults to `
 | Final destination projection into resolved nav-area footprint | Implemented in 0.22.0; Rust regression tests added; Windows/Linux CI and live Harvest validation pending |
 | Navigation V2 portal corridor and retryable recovery | Default follower on `navigation-v2` (`sm_rustbots_navigation_v2 1`); 74 Rust tests pass on Windows/Linux, native extension and ABI smoke build pass; live-tested on Harvest for balcony traversal, alternate routing through a doorway, recovery around a terrace handle and seven-bot movement to a shared destination; repeatability/crowding validation continues |
 | Basic control-point seeking | Implemented as opt-in `sm_rustbots_capture_point` in SourcePawn; Windows CI SourcePawn compile passed in run #287; live KOTH/Harvest objective test pending |
-| Multi-bot locomotion variation and steering smoothing | Implemented in Stage 4R: soft per-bot A* side preference, safe portal-lane offsets, smoothed steering targets, rate-limited yaw and eased turn speed; automated tests added, live verification pending |
+| Multi-bot locomotion variation and steering smoothing | Stage 4R implemented; follow-up corner-control pass caps portal lane shift at 18 units, limits local correction to 30 degrees and reduces target lag; CI verification and live TF2 retest pending |
 | Objective frontier selection | Planned: select currently capturable points first, then approach only the next locked point whose team prerequisites are already satisfied; do not skip earlier objectives |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
