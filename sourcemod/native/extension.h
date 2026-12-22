@@ -31,14 +31,7 @@ public:
 
     SpawnAiStatus ProcessBotCommand(
         int client,
-        const SpawnAiVec3 &origin,
-        const SpawnAiVec3 &velocity,
-        const SpawnAiVec3 &eyeAngles,
-        int team,
         int classId,
-        int health,
-        int maxHealth,
-        bool alive,
         uint64_t serverTick,
         double gameTimeSeconds) noexcept;
 
@@ -48,6 +41,9 @@ private:
         int userId = 0;
         unsigned int serial = 0;
         uint32_t updateCount = 0;
+        SpawnAiVec3 previousOrigin{};
+        double previousSampleTime = 0.0;
+        bool hasPreviousSample = false;
     };
 
     static constexpr size_t kMaxTrackedClients = SPAWN_AI_MAX_PLAYERS + 1;
