@@ -164,7 +164,9 @@ if (CARGO_EXECUTABLE)
             target_link_libraries(tf2_rustbots_extension PRIVATE pthread m)
             set_target_properties(tf2_rustbots_extension PROPERTIES SUFFIX ".ext.dylib")
         else()
-            target_compile_definitions(tf2_rustbots_extension PRIVATE LINUX _LINUX POSIX)
+            # The TF2 SDK's platform headers use the legacy GNUC macro in addition
+            # to compiler-provided __GNUC__.
+            target_compile_definitions(tf2_rustbots_extension PRIVATE LINUX _LINUX POSIX GNUC)
             target_compile_options(tf2_rustbots_extension PRIVATE
                 -fno-strict-aliasing
                 -fvisibility=hidden
