@@ -5,16 +5,38 @@ mod navigation;
 
 use abi::{
     SpawnAiAction, SpawnAiBotInput, SpawnAiFrameInput, SpawnAiFrameOutput,
-    SpawnAiNavAreaSnapshot, SpawnAiNavConnectionSnapshot, SpawnAiWorldSnapshot,
+    SpawnAiNavAreaSnapshot, SpawnAiNavConnectionSnapshot, SpawnAiPlayerSnapshot,
+    SpawnAiWorldSnapshot,
     ABI_VERSION, MAX_BOTS_PER_TICK, MAX_NAV_AREAS, MAX_NAV_CONNECTIONS,
     MAX_PLAYERS, STATUS_ABI_MISMATCH, STATUS_BUFFER_TOO_SMALL,
     STATUS_EXPANSION_LIMIT, STATUS_INTERNAL_ERROR, STATUS_INVALID_ARGUMENT,
     STATUS_INVALID_DATA, STATUS_NO_NAVIGATION, STATUS_NO_PATH,
-    STATUS_OK, STATUS_POSITION_NOT_ON_NAV,
+    STATUS_OK, STATUS_POSITION_NOT_ON_NAV, SPAWN_AI_BOT_ENABLED,
+    SPAWN_AI_GOAL_NONE, SPAWN_AI_GOAL_POSITION, SPAWN_AI_PLAYER_ALIVE,
+    SPAWN_AI_ACTION_SET_MOVEMENT, SPAWN_AI_ACTION_SET_VIEW_ANGLES,
 };
 use core::mem::size_of;
 use navigation::NavGraph;
+use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+
+const BOT_NAV_SNAP_DISTANCE: f32 = 512.0;
+const BOT_NAV_MAX_EXPANSIONS: usize = 8192;
+const BOT_NAV_MOVE_SPEED: f32 = 300.0;
+const BOT_NAV_GOAL_TOLERANCE: f32 = 36.0;
+
+#[derive(Default)]
+struct BotNavigationState {
+    user_id: u32,
+    has_goal: bool,
+    goal_position: abi::SpawnAiVec3,
+    goal_area_id: u32,
+    route: Vec<u32>,
+    next_area_index: usize,
+    last_current_area: Option<u32>,
+    failed: bool,
+    reached: bool,
+}
 
 /// Opaque per-server AI context. Engine pointers and SourceMod handles must
 /// never be stored here. The navigation cache contains only Rust-owned data.
@@ -24,6 +46,7 @@ pub struct SpawnAiContext {
     last_map_generation: u32,
     has_map_generation: bool,
     navigation: Option<NavGraph>,
+    bot_navigation: HashMap<u32, BotNavigationState>,
 }
 
 impl SpawnAiContext {
@@ -33,7 +56,177 @@ impl SpawnAiContext {
             last_map_generation: 0,
             has_map_generation: false,
             navigation: None,
+            bot_navigation: HashMap::new(),
         }
+    }
+
+    fn action_for_bot(
+        &mut self,
+        bot: &SpawnAiBotInput,
+        player: Option<&SpawnAiPlayerSnapshot>,
+    ) -> SpawnAiAction {
+        let mut action = stopped_action(bot.entity_index);
+
+        if bot.goal_kind == SPAWN_AI_GOAL_NONE {
+            self.bot_navigation.remove(&bot.entity_index);
+            return action;
+        }
+
+        if bot.goal_kind != SPAWN_AI_GOAL_POSITION
+            || bot.flags & SPAWN_AI_BOT_ENABLED == 0
+        {
+            return action;
+        }
+
+        let Some(player) = player else {
+            return action;
+        };
+        if player.struct_size < size_of::<SpawnAiPlayerSnapshot>() as u32
+            || player.user_id != bot.user_id
+            || player.entity_index != bot.entity_index
+            || player.flags & SPAWN_AI_PLAYER_ALIVE == 0
+            || !is_finite_vec3(player.origin)
+            || !is_finite_vec3(bot.goal_position)
+        {
+            return action;
+        }
+
+        let Some(graph) = self.navigation.as_ref() else {
+            return action;
+        };
+
+        let state = self.bot_navigation.entry(bot.entity_index).or_default();
+        let same_identity = state.user_id == bot.user_id;
+        let same_goal = state.has_goal
+            && distance_squared(state.goal_position, bot.goal_position) <= 1.0;
+        if !same_identity || !same_goal {
+            *state = BotNavigationState {
+                user_id: bot.user_id,
+                has_goal: true,
+                goal_position: bot.goal_position,
+                ..BotNavigationState::default()
+            };
+        }
+
+        if state.failed {
+            return action;
+        }
+
+        if state.goal_area_id == 0 {
+            let Some(goal_area_id) = graph.find_nearest_area(
+                state.goal_position,
+                BOT_NAV_SNAP_DISTANCE,
+            ) else {
+                state.failed = true;
+                return action;
+            };
+            state.goal_area_id = goal_area_id;
+        }
+
+        let Some(current_area_id) = graph.find_nearest_area(
+            player.origin,
+            BOT_NAV_SNAP_DISTANCE,
+        ) else {
+            return action;
+        };
+
+        if state.route.is_empty() {
+            if !rebuild_bot_route(graph, state, current_area_id) {
+                state.failed = true;
+                return action;
+            }
+        }
+
+        match state.route.iter().position(|area_id| *area_id == current_area_id) {
+            Some(route_index) => {
+                state.next_area_index = state.next_area_index.max(route_index + 1);
+                state.last_current_area = Some(current_area_id);
+            }
+            None => {
+                // Replan only when the bot actually enters a different area.
+                // This prevents a per-command A* retry loop when it is off-route.
+                if state.last_current_area != Some(current_area_id) {
+                    state.last_current_area = Some(current_area_id);
+                    if !rebuild_bot_route(graph, state, current_area_id) {
+                        state.failed = true;
+                        return action;
+                    }
+                } else {
+                    return action;
+                }
+            }
+        }
+
+        let target = if current_area_id == state.goal_area_id
+            || state.next_area_index >= state.route.len()
+        {
+            state.goal_position
+        } else {
+            let next_area_id = state.route[state.next_area_index];
+            let Some(waypoint) = graph.transition_waypoint(current_area_id, next_area_id) else {
+                // A missing transition means this route is no longer consistent
+                // with the cached graph. Rebuild once from the current area.
+                if !rebuild_bot_route(graph, state, current_area_id) {
+                    state.failed = true;
+                    return action;
+                }
+                if state.next_area_index >= state.route.len() {
+                    state.goal_position
+                } else {
+                    let Some(replanned_waypoint) = graph.transition_waypoint(
+                        current_area_id,
+                        state.route[state.next_area_index],
+                    ) else {
+                        state.failed = true;
+                        return action;
+                    };
+                    replanned_waypoint
+                }
+            };
+            waypoint
+        };
+
+        let dx = target.x - player.origin.x;
+        let dy = target.y - player.origin.y;
+        let dz = target.z - player.origin.z;
+        let horizontal_distance = (dx * dx + dy * dy).sqrt();
+
+        let is_final_target = current_area_id == state.goal_area_id
+            || state.next_area_index >= state.route.len();
+        if is_final_target
+            && horizontal_distance <= BOT_NAV_GOAL_TOLERANCE
+            && dz.abs() <= 64.0
+        {
+            state.reached = true;
+            return action;
+        }
+
+        // If the bot is nudged away after reaching its destination, allow it
+        // to resume instead of permanently latching the completed state.
+        if state.reached {
+            if horizontal_distance <= BOT_NAV_GOAL_TOLERANCE * 1.75
+                && dz.abs() <= 96.0
+            {
+                return action;
+            }
+            state.reached = false;
+        }
+
+        if horizontal_distance <= 0.5 {
+            return action;
+        }
+
+        let yaw = dy.atan2(dx).to_degrees();
+        action.flags = SPAWN_AI_ACTION_SET_MOVEMENT | SPAWN_AI_ACTION_SET_VIEW_ANGLES;
+        action.forward_move = BOT_NAV_MOVE_SPEED;
+        action.side_move = 0.0;
+        action.up_move = 0.0;
+        action.view_angles = abi::SpawnAiVec3 {
+            x: player.eye_angles.x,
+            y: normalize_yaw(yaw),
+            z: player.eye_angles.z,
+        };
+        action
     }
 
     fn update_navigation(
@@ -49,6 +242,7 @@ impl SpawnAiContext {
             self.last_map_generation = map_generation;
             self.has_map_generation = true;
             self.navigation = None;
+            self.bot_navigation.clear();
         }
 
         if areas.is_empty() {
@@ -65,6 +259,54 @@ impl SpawnAiContext {
         }
 
         Ok(())
+    }
+}
+
+fn stopped_action(entity_index: u32) -> SpawnAiAction {
+    SpawnAiAction {
+        struct_size: size_of::<SpawnAiAction>() as u32,
+        entity_index,
+        flags: SPAWN_AI_ACTION_SET_MOVEMENT,
+        ..SpawnAiAction::default()
+    }
+}
+
+fn is_finite_vec3(value: abi::SpawnAiVec3) -> bool {
+    value.x.is_finite() && value.y.is_finite() && value.z.is_finite()
+}
+
+fn distance_squared(a: abi::SpawnAiVec3, b: abi::SpawnAiVec3) -> f32 {
+    let dx = a.x - b.x;
+    let dy = a.y - b.y;
+    let dz = a.z - b.z;
+    dx * dx + dy * dy + dz * dz
+}
+
+fn normalize_yaw(mut yaw: f32) -> f32 {
+    while yaw > 180.0 {
+        yaw -= 360.0;
+    }
+    while yaw < -180.0 {
+        yaw += 360.0;
+    }
+    yaw
+}
+
+fn rebuild_bot_route(
+    graph: &NavGraph,
+    state: &mut BotNavigationState,
+    start_area_id: u32,
+) -> bool {
+    match graph.find_path(start_area_id, state.goal_area_id, BOT_NAV_MAX_EXPANSIONS) {
+        navigation::PathSearchResult::Found(route) if !route.is_empty() => {
+            state.route = route;
+            state.next_area_index = 1;
+            state.failed = false;
+            true
+        }
+        navigation::PathSearchResult::Found(_) => false,
+        navigation::PathSearchResult::NotFound
+        | navigation::PathSearchResult::ExpansionLimit => false,
     }
 }
 
@@ -204,6 +446,14 @@ unsafe fn update_inner(
         return STATUS_INVALID_DATA;
     }
 
+    let players: &[SpawnAiPlayerSnapshot] = if world.player_count == 0 {
+        &[]
+    } else {
+        // SAFETY: pointer and bounded count were validated above. The C++
+        // snapshot arrays remain alive for this synchronous update.
+        unsafe { core::slice::from_raw_parts(world.players, world.player_count as usize) }
+    };
+
     let bots: &[SpawnAiBotInput] = if frame.bot_count == 0 {
         &[]
     } else {
@@ -220,18 +470,18 @@ unsafe fn update_inner(
     };
 
     for (bot, action) in bots.iter().zip(actions.iter_mut()) {
-        if bot.struct_size < size_of::<SpawnAiBotInput>() as u32 || bot.entity_index == 0 {
+        if bot.struct_size < size_of::<SpawnAiBotInput>() as u32
+            || bot.entity_index == 0
+            || bot.user_id == 0
+        {
             out.action_count = 0;
             return STATUS_INVALID_DATA;
         }
 
-        // Neutral action by design. Actual decisions and command application
-        // are separate milestones after navigation extraction is verified.
-        *action = SpawnAiAction {
-            struct_size: size_of::<SpawnAiAction>() as u32,
-            entity_index: bot.entity_index,
-            ..SpawnAiAction::default()
-        };
+        let player = players.iter().find(|player| {
+            player.entity_index == bot.entity_index && player.user_id == bot.user_id
+        });
+        *action = ctx.action_for_bot(bot, player);
     }
 
     ctx.update_count = ctx.update_count.saturating_add(1);
@@ -506,6 +756,148 @@ mod tests {
             PathSearchResult::Found(vec![10, 20])
         );
         assert_eq!(cached_graph.find_path(10, 20, 8), PathSearchResult::Found(vec![10, 20]));
+    }
+
+    fn navigation_test_player(x: f32, user_id: u32) -> SpawnAiPlayerSnapshot {
+        SpawnAiPlayerSnapshot {
+            struct_size: size_of::<SpawnAiPlayerSnapshot>() as u32,
+            entity_index: 2,
+            user_id,
+            team: 2,
+            class_id: 1,
+            flags: SPAWN_AI_PLAYER_ALIVE,
+            health: 125,
+            max_health: 125,
+            origin: abi::SpawnAiVec3 { x, y: 0.0, z: 0.0 },
+            velocity: abi::SpawnAiVec3::default(),
+            eye_angles: abi::SpawnAiVec3::default(),
+            active_weapon_definition_index: 0,
+            reserved: 0,
+        }
+    }
+
+    fn navigation_test_bot(goal_kind: u32) -> SpawnAiBotInput {
+        SpawnAiBotInput {
+            struct_size: size_of::<SpawnAiBotInput>() as u32,
+            entity_index: 2,
+            user_id: 77,
+            team: 2,
+            class_id: 1,
+            flags: SPAWN_AI_BOT_ENABLED,
+            goal_kind,
+            target_entity_index: 0,
+            reserved: 0,
+            goal_position: abi::SpawnAiVec3 { x: 200.0, y: 0.0, z: 0.0 },
+        }
+    }
+
+    fn navigation_test_context() -> SpawnAiContext {
+        let areas = [
+            SpawnAiNavAreaSnapshot {
+                struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
+                area_id: 10,
+                flags: 0,
+                first_connection: 0,
+                connection_count: 1,
+                center: abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 },
+                half_width: 32.0,
+                half_depth: 32.0,
+            },
+            SpawnAiNavAreaSnapshot {
+                struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
+                area_id: 20,
+                flags: 0,
+                first_connection: 1,
+                connection_count: 1,
+                center: abi::SpawnAiVec3 { x: 100.0, y: 0.0, z: 0.0 },
+                half_width: 32.0,
+                half_depth: 32.0,
+            },
+            SpawnAiNavAreaSnapshot {
+                struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
+                area_id: 30,
+                flags: 0,
+                first_connection: 2,
+                connection_count: 0,
+                center: abi::SpawnAiVec3 { x: 200.0, y: 0.0, z: 0.0 },
+                half_width: 32.0,
+                half_depth: 32.0,
+            },
+        ];
+        let connections = [
+            SpawnAiNavConnectionSnapshot {
+                struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+                from_area_id: 10,
+                to_area_id: 20,
+                flags: 0,
+                traversal_cost: 100.0,
+                portal_center: abi::SpawnAiVec3 { x: 50.0, y: 0.0, z: 0.0 },
+            },
+            SpawnAiNavConnectionSnapshot {
+                struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+                from_area_id: 20,
+                to_area_id: 30,
+                flags: 0,
+                traversal_cost: 100.0,
+                portal_center: abi::SpawnAiVec3 { x: 150.0, y: 0.0, z: 0.0 },
+            },
+        ];
+        let mut context = SpawnAiContext::new();
+        context.update_navigation(1, &areas, &connections).unwrap();
+        context
+    }
+
+    #[test]
+    fn bot_goal_emits_forward_movement_and_portal_facing() {
+        let mut context = navigation_test_context();
+        let bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        let player = navigation_test_player(0.0, 77);
+        let action = context.action_for_bot(&bot, Some(&player));
+
+        assert_eq!(
+            action.flags,
+            SPAWN_AI_ACTION_SET_MOVEMENT | SPAWN_AI_ACTION_SET_VIEW_ANGLES
+        );
+        assert_eq!(action.entity_index, 2);
+        assert!(action.forward_move > 0.0);
+        assert_eq!(action.side_move, 0.0);
+        assert!((action.view_angles.y).abs() < 0.001);
+    }
+
+    #[test]
+    fn bot_route_advances_across_areas_and_stops_at_goal() {
+        let mut context = navigation_test_context();
+        let bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+
+        let first = navigation_test_player(0.0, 77);
+        let first_action = context.action_for_bot(&bot, Some(&first));
+        assert!(first_action.forward_move > 0.0);
+
+        let second = navigation_test_player(90.0, 77);
+        let second_action = context.action_for_bot(&bot, Some(&second));
+        assert!(second_action.forward_move > 0.0);
+
+        let arrived = navigation_test_player(200.0, 77);
+        let arrived_action = context.action_for_bot(&bot, Some(&arrived));
+        assert_eq!(arrived_action.flags, SPAWN_AI_ACTION_SET_MOVEMENT);
+        assert_eq!(arrived_action.forward_move, 0.0);
+        assert_eq!(arrived_action.side_move, 0.0);
+    }
+
+    #[test]
+    fn clearing_bot_goal_emits_stop_and_discards_route_state() {
+        let mut context = navigation_test_context();
+        let bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        let player = navigation_test_player(0.0, 77);
+        let moving = context.action_for_bot(&bot, Some(&player));
+        assert!(moving.forward_move > 0.0);
+        assert!(context.bot_navigation.contains_key(&2));
+
+        let stopped_bot = navigation_test_bot(SPAWN_AI_GOAL_NONE);
+        let stopped = context.action_for_bot(&stopped_bot, Some(&player));
+        assert_eq!(stopped.flags, SPAWN_AI_ACTION_SET_MOVEMENT);
+        assert_eq!(stopped.forward_move, 0.0);
+        assert!(!context.bot_navigation.contains_key(&2));
     }
 
     #[test]
