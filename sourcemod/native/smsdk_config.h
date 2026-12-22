@@ -15,5 +15,6 @@
 // The extension validates fake clients and observes their connection lifecycle
 // through SourceMod's stable player-manager interface.
 #define SMEXT_ENABLE_PLAYERHELPERS
+#define SMEXT_ENABLE_GAMECONF
 
 #endif // TF2_RUSTBOTS_SMSDK_CONFIG_H
