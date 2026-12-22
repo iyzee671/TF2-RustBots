@@ -111,10 +111,32 @@ impl RoutePortal {
         point
     }
 
+    fn lane_fraction(&self, position: SpawnAiVec3, lane_preference: f32) -> f32 {
+        let current_fraction = self.closest_fraction(position);
+        let dx = self.right.x - self.left.x;
+        let dy = self.right.y - self.left.y;
+        let opening_width = (dx * dx + dy * dy).sqrt();
+
+        // Portal endpoints have already been inset for player-hull clearance.
+        // Narrow openings stay centred; spare width allows a stable individual
+        // lane preference to shift the approach target.
+        let lane_strength = ((opening_width - 48.0) / 128.0).clamp(0.0, 0.55);
+        let preferred = lane_preference.clamp(0.25, 0.75);
+        current_fraction + (preferred - current_fraction) * lane_strength
+    }
+
     /// Aim through the opening, not at the portal boundary itself. The target
     /// remains on the destination side to prevent boundary oscillation.
     pub(crate) fn steering_target(&self, position: SpawnAiVec3) -> SpawnAiVec3 {
-        self.point_at_fraction(self.closest_fraction(position))
+        self.steering_target_with_preference(position, 0.5)
+    }
+
+    pub(crate) fn steering_target_with_preference(
+        &self,
+        position: SpawnAiVec3,
+        lane_preference: f32,
+    ) -> SpawnAiVec3 {
+        self.point_at_fraction(self.lane_fraction(position, lane_preference))
     }
 
     /// True only after the bot's centre has crossed the portal plane through
@@ -229,6 +251,7 @@ pub(crate) struct PortalFollower {
     corridor: RouteCorridor,
     next_portal: usize,
     selected_portal_fraction: Option<f32>,
+    lane_preference: f32,
 }
 
 impl PortalFollower {
@@ -237,7 +260,17 @@ impl PortalFollower {
             corridor,
             next_portal: 0,
             selected_portal_fraction: None,
+            lane_preference: 0.5,
         }
+    }
+
+    pub(crate) fn with_lane_preference(mut self, lane_preference: f32) -> Self {
+        self.lane_preference = if lane_preference.is_finite() {
+            lane_preference.clamp(0.25, 0.75)
+        } else {
+            0.5
+        };
+        self
     }
 
     pub(crate) fn active_portal(&self) -> Option<&RoutePortal> {
@@ -250,7 +283,10 @@ impl PortalFollower {
         final_goal: SpawnAiVec3,
     ) -> SpawnAiVec3 {
         self.active_portal()
-            .map(|portal| portal.steering_target(position))
+            .map(|portal| portal.steering_target_with_preference(
+                position,
+                self.lane_preference,
+            ))
             .unwrap_or(final_goal)
     }
 
@@ -314,8 +350,8 @@ impl PortalFollower {
         sweeps: &[PortalSweepResult],
     ) -> Option<PortalSteeringTarget> {
         let portal = self.active_portal()?;
-        let preferred_fraction = portal.closest_fraction(position);
-        let fallback = portal.steering_target(position);
+        let preferred_fraction = portal.lane_fraction(position, self.lane_preference);
+        let fallback = portal.point_at_fraction(preferred_fraction);
 
         let dx = portal.right.x - portal.left.x;
         let dy = portal.right.y - portal.left.y;
@@ -396,7 +432,10 @@ impl PortalFollower {
     /// so lateral movement toward a usable part of a doorway counts as
     /// progress instead of measuring against a fixed midpoint.
     pub(crate) fn distance_to_target(&self, position: SpawnAiVec3) -> Option<f32> {
-        let target = self.active_portal()?.steering_target(position);
+        let target = self.active_portal()?.steering_target_with_preference(
+            position,
+            self.lane_preference,
+        );
         let dx = target.x - position.x;
         let dy = target.y - position.y;
         let dz = target.z - position.z;
@@ -1217,5 +1256,38 @@ mod tests {
             )],
         );
         assert!(invalid.is_none());
+    }
+
+    #[test]
+    fn stable_lane_preferences_diversify_wide_portals_but_not_narrow_ones() {
+        fn target_for_lane(half_width: f32, preference: f32) -> SpawnAiVec3 {
+            let portal = RoutePortal::new(
+                10,
+                20,
+                vec3(100.0, 0.0, 0.0),
+                vec3(100.0, -half_width, 0.0),
+                vec3(100.0, half_width, 0.0),
+                1.0,
+                0.0,
+                0.0,
+                0,
+            );
+            let corridor = RouteCorridor::new(vec![10, 20], vec![portal])
+                .expect("valid one-portal corridor");
+            PortalFollower::new(corridor)
+                .with_lane_preference(preference)
+                .target(vec3(0.0, 0.0, 0.0), vec3(200.0, 0.0, 0.0))
+        }
+
+        let wide_left = target_for_lane(150.0, 0.25);
+        let wide_right = target_for_lane(150.0, 0.75);
+        assert!(wide_left.y < -20.0);
+        assert!(wide_right.y > 20.0);
+        assert!(wide_right.y - wide_left.y > 40.0);
+
+        let narrow_left = target_for_lane(20.0, 0.25);
+        let narrow_right = target_for_lane(20.0, 0.75);
+        assert!((narrow_left.y - narrow_right.y).abs() < 0.001);
+        assert!(narrow_left.y.abs() < 0.001);
     }
 }
