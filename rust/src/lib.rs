@@ -778,7 +778,7 @@ fn action_for_bot_v2(
     } else {
         player.eye_angles.y
     };
-    let target_speed_scale = turn_speed_scale(desired_yaw, player.eye_angles.y);
+    let target_speed_scale = turn_speed_scale_v2(desired_yaw, player.eye_angles.y);
     let initial_yaw = state.smoothed_yaw.unwrap_or(player.eye_angles.y);
     let smoothed_yaw = smooth_v2_yaw(initial_yaw, desired_yaw, steering_dt);
     let initial_speed_scale = state
@@ -1027,6 +1027,17 @@ fn smooth_v2_speed_scale(current: f32, target: f32, delta_time: f32) -> f32 {
 }
 
 fn turn_speed_scale(target_yaw: f32, current_yaw: f32) -> f32 {
+    let turn_delta = normalize_yaw(target_yaw - current_yaw).abs();
+    if turn_delta >= 100.0 {
+        0.50
+    } else if turn_delta >= 50.0 {
+        0.73
+    } else {
+        1.0
+    }
+}
+
+fn turn_speed_scale_v2(target_yaw: f32, current_yaw: f32) -> f32 {
     let turn_delta = normalize_yaw(target_yaw - current_yaw).abs();
     if turn_delta <= 20.0 {
         1.0
