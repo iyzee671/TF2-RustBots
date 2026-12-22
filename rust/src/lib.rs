@@ -1233,22 +1233,9 @@ mod tests {
         assert_eq!(first_jump.buttons, BOT_NAV_BUTTON_JUMP);
         assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 1);
 
-        // A second vertical jump arc also cannot keep the stuck timer alive.
-        let second_airborne = context.action_for_bot(&bot, Some(&airborne), 3.7);
-        assert!(second_airborne.forward_move > 0.0);
-        assert_eq!(second_airborne.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
-        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 1);
-
-        let second_jump = context.action_for_bot(&bot, Some(&grounded), 4.6);
-        assert!(second_jump.forward_move > 0.0);
-        assert_ne!(second_jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
-        assert_eq!(second_jump.buttons_mask, BOT_NAV_BUTTON_JUMP);
-        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 2);
-        assert!(context.bot_navigation.get(&2).unwrap().avoided_edges.is_empty());
-
-        // Even while in another vertical jump arc, the third stuck timeout
-        // reaches the alternate-route fallback after both jumps have failed.
-        let reroute = context.action_for_bot(&bot, Some(&airborne), 5.5);
+        // One failed jump is enough: the next stuck timeout switches routes,
+        // even if the player snapshot is still in a vertical jump arc.
+        let reroute = context.action_for_bot(&bot, Some(&airborne), 3.7);
         assert_eq!(reroute.forward_move, 0.0);
         let state = context.bot_navigation.get(&2).unwrap();
         assert_eq!(state.avoided_edges, vec![(10, 20), (20, 10)]);
@@ -1278,12 +1265,7 @@ mod tests {
         assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 1);
 
         player.origin.y = -24.0;
-        let second_jump = context.action_for_bot(&bot, Some(&player), 2.8);
-        assert_ne!(second_jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
-        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 2);
-
-        player.origin.y = 24.0;
-        let reroute = context.action_for_bot(&bot, Some(&player), 3.7);
+        let reroute = context.action_for_bot(&bot, Some(&player), 2.8);
         assert_eq!(reroute.forward_move, 0.0);
         let state = context.bot_navigation.get(&2).unwrap();
         assert_eq!(state.avoided_edges, vec![(10, 20), (20, 10)]);
@@ -1402,15 +1384,7 @@ mod tests {
         assert_ne!(first_jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
         assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 1);
 
-        let second_airborne = context.action_for_bot(&bot, Some(&airborne), 3.7);
-        assert!(second_airborne.forward_move > 0.0);
-        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 1);
-
-        let second_jump = context.action_for_bot(&bot, Some(&grounded), 4.6);
-        assert_ne!(second_jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
-        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 2);
-
-        let reroute = context.action_for_bot(&bot, Some(&airborne), 5.5);
+        let reroute = context.action_for_bot(&bot, Some(&airborne), 3.7);
         assert_eq!(reroute.forward_move, 0.0);
         let state = context.bot_navigation.get(&2).unwrap();
         assert_eq!(state.avoided_edges, vec![(10, 20), (20, 10)]);
