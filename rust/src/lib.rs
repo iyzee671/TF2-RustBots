@@ -8,8 +8,9 @@ use abi::{
     SpawnAiNavAreaSnapshot, SpawnAiNavConnectionSnapshot, SpawnAiWorldSnapshot,
     ABI_VERSION, MAX_BOTS_PER_TICK, MAX_NAV_AREAS, MAX_NAV_CONNECTIONS,
     MAX_PLAYERS, STATUS_ABI_MISMATCH, STATUS_BUFFER_TOO_SMALL,
-    STATUS_INTERNAL_ERROR, STATUS_INVALID_ARGUMENT, STATUS_INVALID_DATA,
-    STATUS_OK,
+    STATUS_EXPANSION_LIMIT, STATUS_INTERNAL_ERROR, STATUS_INVALID_ARGUMENT,
+    STATUS_INVALID_DATA, STATUS_NO_NAVIGATION, STATUS_NO_PATH,
+    STATUS_OK, STATUS_POSITION_NOT_ON_NAV,
 };
 use core::mem::size_of;
 use navigation::NavGraph;
@@ -240,6 +241,130 @@ unsafe fn update_inner(
     STATUS_OK
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn spawn_ai_find_path(
+    context: *mut SpawnAiContext,
+    map_generation: u32,
+    start_position: abi::SpawnAiVec3,
+    goal_position: abi::SpawnAiVec3,
+    max_snap_distance: f32,
+    max_expansions: u32,
+    path_area_ids: *mut u32,
+    path_capacity: u32,
+    path_count: *mut u32,
+    start_area_id: *mut u32,
+    goal_area_id: *mut u32,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| unsafe {
+        find_path_inner(
+            context, map_generation, start_position, goal_position,
+            max_snap_distance, max_expansions, path_area_ids, path_capacity,
+            path_count, start_area_id, goal_area_id,
+        )
+    }));
+
+    result.unwrap_or(STATUS_INTERNAL_ERROR)
+}
+
+unsafe fn find_path_inner(
+    context: *mut SpawnAiContext,
+    map_generation: u32,
+    start_position: abi::SpawnAiVec3,
+    goal_position: abi::SpawnAiVec3,
+    max_snap_distance: f32,
+    max_expansions: u32,
+    path_area_ids: *mut u32,
+    path_capacity: u32,
+    path_count: *mut u32,
+    start_area_id: *mut u32,
+    goal_area_id: *mut u32,
+) -> i32 {
+    if context.is_null()
+        || path_count.is_null()
+        || start_area_id.is_null()
+        || goal_area_id.is_null()
+        || (path_capacity > 0 && path_area_ids.is_null())
+    {
+        return STATUS_INVALID_ARGUMENT;
+    }
+
+    if path_capacity > MAX_NAV_AREAS {
+        return STATUS_INVALID_DATA;
+    }
+
+    // SAFETY: required output pointers were checked; the C++ caller owns each
+    // output location for the complete synchronous call.
+    unsafe {
+        *path_count = 0;
+        *start_area_id = 0;
+        *goal_area_id = 0;
+    }
+
+    if !start_position.x.is_finite()
+        || !start_position.y.is_finite()
+        || !start_position.z.is_finite()
+        || !goal_position.x.is_finite()
+        || !goal_position.y.is_finite()
+        || !goal_position.z.is_finite()
+        || !max_snap_distance.is_finite()
+        || max_snap_distance <= 0.0
+        || max_snap_distance > 8192.0
+    {
+        return STATUS_INVALID_ARGUMENT;
+    }
+
+    // SAFETY: the C++ owner passes the opaque context returned by
+    // spawn_ai_create(), and route queries run synchronously on the game thread.
+    let ctx = unsafe { &*context };
+    if !ctx.has_map_generation
+        || ctx.last_map_generation != map_generation
+        || ctx.navigation.is_none()
+    {
+        return STATUS_NO_NAVIGATION;
+    }
+
+    let graph = ctx.navigation.as_ref().expect("navigation checked above");
+    let Some(start_id) = graph.find_nearest_area(start_position, max_snap_distance) else {
+        return STATUS_POSITION_NOT_ON_NAV;
+    };
+    let Some(goal_id) = graph.find_nearest_area(goal_position, max_snap_distance) else {
+        return STATUS_POSITION_NOT_ON_NAV;
+    };
+
+    // SAFETY: required output pointers were checked above.
+    unsafe {
+        *start_area_id = start_id;
+        *goal_area_id = goal_id;
+    }
+
+    match graph.find_path(start_id, goal_id, max_expansions as usize) {
+        navigation::PathSearchResult::Found(path) => {
+            let required = path.len() as u32;
+            // SAFETY: path_count is a checked writable output pointer.
+            unsafe { *path_count = required };
+
+            if path_capacity < required {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+
+            if required > 0 {
+                // SAFETY: non-null was checked when capacity > 0, and the
+                // capacity check above proves the complete path fits.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        path.as_ptr(),
+                        path_area_ids,
+                        path.len(),
+                    );
+                }
+            }
+            STATUS_OK
+        }
+        navigation::PathSearchResult::NotFound => STATUS_NO_PATH,
+        navigation::PathSearchResult::ExpansionLimit => STATUS_EXPANSION_LIMIT,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,7 +415,7 @@ mod tests {
 
     #[test]
     fn abi_version_is_expected() {
-        assert_eq!(spawn_ai_get_abi_version(), 1);
+        assert_eq!(spawn_ai_get_abi_version(), 2);
     }
 
     #[test]
@@ -381,6 +506,83 @@ mod tests {
             PathSearchResult::Found(vec![10, 20])
         );
         assert_eq!(cached_graph.find_path(10, 20, 8), PathSearchResult::Found(vec![10, 20]));
+    }
+
+    #[test]
+    fn exported_path_query_snaps_positions_and_returns_ordered_area_ids() {
+        let areas = [
+            area(10, 0, 1, 0.0),
+            area(20, 1, 1, 64.0),
+            area(30, 2, 0, 128.0),
+        ];
+        let connections = [
+            connection(10, 20, 64.0),
+            connection(20, 30, 64.0),
+        ];
+        let mut context = SpawnAiContext::new();
+        context.update_navigation(44, &areas, &connections).unwrap();
+
+        let start = abi::SpawnAiVec3 { x: 4.0, y: 0.0, z: 0.0 };
+        let goal = abi::SpawnAiVec3 { x: 132.0, y: 0.0, z: 0.0 };
+        let mut path = [0u32; 4];
+        let mut path_count = 0u32;
+        let mut start_id = 0u32;
+        let mut goal_id = 0u32;
+
+        // SAFETY: context and output pointers refer to live Rust-owned storage.
+        let status = unsafe {
+            spawn_ai_find_path(
+                &mut context, 44, start, goal, 32.0, 64,
+                path.as_mut_ptr(), path.len() as u32,
+                &mut path_count, &mut start_id, &mut goal_id,
+            )
+        };
+
+        assert_eq!(status, STATUS_OK);
+        assert_eq!(start_id, 10);
+        assert_eq!(goal_id, 30);
+        assert_eq!(path_count, 3);
+        assert_eq!(&path[..3], &[10, 20, 30]);
+    }
+
+    #[test]
+    fn exported_path_query_reports_snap_failure_and_expansion_limit() {
+        let areas = [area(10, 0, 0, 0.0)];
+        let mut context = SpawnAiContext::new();
+        context.update_navigation(3, &areas, &[]).unwrap();
+
+        let mut path = [0u32; 1];
+        let mut path_count = 0u32;
+        let mut start_id = 0u32;
+        let mut goal_id = 0u32;
+        let start = abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let far_goal = abi::SpawnAiVec3 { x: 5000.0, y: 0.0, z: 0.0 };
+
+        // SAFETY: all pointers reference live storage for the duration of the call.
+        let snap_status = unsafe {
+            spawn_ai_find_path(
+                &mut context, 3, start, far_goal, 64.0, 64,
+                path.as_mut_ptr(), 1, &mut path_count, &mut start_id, &mut goal_id,
+            )
+        };
+        assert_eq!(snap_status, STATUS_POSITION_NOT_ON_NAV);
+
+        let next_area = area(20, 0, 0, 64.0);
+        let connected_areas = [areas[0], next_area];
+        let connected = [connection(10, 20, 64.0)];
+        context.update_navigation(4, &connected_areas, &connected).unwrap();
+        let goal = abi::SpawnAiVec3 { x: 64.0, y: 0.0, z: 0.0 };
+
+        // SAFETY: all pointers reference live storage for the duration of the call.
+        let budget_status = unsafe {
+            spawn_ai_find_path(
+                &mut context, 4, start, goal, 16.0, 0,
+                path.as_mut_ptr(), 1, &mut path_count, &mut start_id, &mut goal_id,
+            )
+        };
+        assert_eq!(budget_status, STATUS_EXPANSION_LIMIT);
+        assert_eq!(start_id, 10);
+        assert_eq!(goal_id, 20);
     }
 
     #[test]
