@@ -54,6 +54,8 @@ struct NavNode {
     id: u32,
     flags: u32,
     center: Vec3,
+    half_width: f32,
+    half_depth: f32,
     edges: Vec<NavEdge>,
 }
 
@@ -149,6 +151,8 @@ impl NavGraph {
                 id: area.area_id,
                 flags: area.flags,
                 center,
+                half_width: area.half_width,
+                half_depth: area.half_depth,
                 edges: Vec::with_capacity(area.connection_count as usize),
             });
         }
@@ -222,6 +226,63 @@ impl NavGraph {
     #[cfg(test)]
     fn edge_count(&self) -> usize {
         self.edge_count
+    }
+
+    /// Resolve a world-space position to the closest area footprint.
+    ///
+    /// The current ABI stores axis-aligned XY half-extents plus the area's
+    /// centre height. Distance is measured to that footprint in XY and to the
+    /// centre plane in Z. Ties are resolved by the lower area ID, not insertion
+    /// order, so the result is deterministic across equivalent snapshots.
+    pub(crate) fn find_nearest_area(
+        &self,
+        position: crate::abi::SpawnAiVec3,
+        max_snap_distance: f32,
+    ) -> Option<u32> {
+        let point = Vec3::from_abi(position);
+        if !point.is_finite()
+            || !max_snap_distance.is_finite()
+            || max_snap_distance <= 0.0
+        {
+            return None;
+        }
+
+        let max_distance_squared = max_snap_distance * max_snap_distance;
+        if !max_distance_squared.is_finite() {
+            return None;
+        }
+
+        let mut nearest: Option<(usize, f32)> = None;
+        for (index, node) in self.nodes.iter().enumerate() {
+            if node.flags & NAV_AREA_BLOCKED != 0 {
+                continue;
+            }
+
+            let outside_x = (point.x - node.center.x).abs() - node.half_width;
+            let outside_y = (point.y - node.center.y).abs() - node.half_depth;
+            let dx = outside_x.max(0.0);
+            let dy = outside_y.max(0.0);
+            let dz = point.z - node.center.z;
+            let distance_squared = dx * dx + dy * dy + dz * dz;
+
+            if !distance_squared.is_finite() || distance_squared > max_distance_squared {
+                continue;
+            }
+
+            let should_replace = match nearest {
+                None => true,
+                Some((best_index, best_distance)) => {
+                    distance_squared < best_distance
+                        || (distance_squared == best_distance
+                            && node.id < self.nodes[best_index].id)
+                }
+            };
+            if should_replace {
+                nearest = Some((index, distance_squared));
+            }
+        }
+
+        nearest.map(|(index, _)| self.nodes[index].id)
     }
 
     /// Find a shortest weighted path using A*. The expansion limit prevents a
@@ -384,6 +445,57 @@ mod tests {
         let graph = test_graph();
         assert_eq!(graph.area_count(), 4);
         assert_eq!(graph.edge_count(), 4);
+    }
+
+    #[test]
+    fn nearest_area_uses_area_footprints_and_is_deterministic() {
+        let areas = [
+            area(20, 0, 0, 100.0, 0.0, 0),
+            area(10, 0, 0, 0.0, 0.0, 0),
+        ];
+        let graph = NavGraph::from_snapshot(&areas, &[]).expect("valid graph");
+
+        // Inside the footprint is a zero-distance snap, even away from centre.
+        assert_eq!(
+            graph.find_nearest_area(
+                SpawnAiVec3 { x: 25.0, y: 0.0, z: 0.0 },
+                16.0
+            ),
+            Some(10)
+        );
+
+        // Equal-distance tie picks the smaller area ID.
+        let tie_areas = [
+            area(20, 0, 0, 32.0, 0.0, 0),
+            area(10, 0, 0, -32.0, 0.0, 0),
+        ];
+        let tie_graph = NavGraph::from_snapshot(&tie_areas, &[]).expect("valid tie graph");
+        assert_eq!(
+            tie_graph.find_nearest_area(
+                SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 },
+                64.0
+            ),
+            Some(10)
+        );
+    }
+
+    #[test]
+    fn nearest_area_rejects_non_finite_and_too_distant_positions() {
+        let graph = test_graph();
+        assert_eq!(
+            graph.find_nearest_area(
+                SpawnAiVec3 { x: f32::NAN, y: 0.0, z: 0.0 },
+                128.0
+            ),
+            None
+        );
+        assert_eq!(
+            graph.find_nearest_area(
+                SpawnAiVec3 { x: 10_000.0, y: 0.0, z: 0.0 },
+                128.0
+            ),
+            None
+        );
     }
 
     #[test]
