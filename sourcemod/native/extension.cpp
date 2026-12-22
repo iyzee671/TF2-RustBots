@@ -3,6 +3,10 @@
 #include <cmath>
 #include <cstdio>
 
+// The TF2 SDK player-info interface references this global-vars type
+// without including its definition; only a pointer is exposed here.
+class CGlobalVars;
+
 #include <game/server/iplayerinfo.h>
 
 namespace {
