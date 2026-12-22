@@ -13,7 +13,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.17.0",
+    version = "0.18.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -317,6 +317,52 @@ public Action Command_FindPath(int client, int args)
                 StrCat(line, sizeof(line), piece);
             }
             ReplyToCommand(client, "%s", line);
+        }
+
+        // Report the exact directed portal classification used by Rust A*.
+        // This lets us distinguish a bad graph edge from failed movement.
+        for (int index = 0; index + 1 < pathCount; index++)
+        {
+            float heightChange = 0.0;
+            int edgeFlags = 0;
+            if (!TF2RustBots_GetNavConnectionInfo(
+                pathAreaIds[index],
+                pathAreaIds[index + 1],
+                heightChange,
+                edgeFlags))
+            {
+                continue;
+            }
+
+            char traversal[32];
+            if ((edgeFlags & TF2RB_NAV_CONNECTION_UNTRAVERSABLE_UP) != 0)
+            {
+                strcopy(traversal, sizeof(traversal), "UNREACHABLE_UP");
+            }
+            else if ((edgeFlags & TF2RB_NAV_CONNECTION_UNTRAVERSABLE_DROP) != 0)
+            {
+                strcopy(traversal, sizeof(traversal), "UNREACHABLE_DROP");
+            }
+            else if ((edgeFlags & TF2RB_NAV_CONNECTION_DROP_DOWN) != 0)
+            {
+                strcopy(traversal, sizeof(traversal), "DROP_DOWN");
+            }
+            else if ((edgeFlags & TF2RB_NAV_CONNECTION_JUMP_UP) != 0)
+            {
+                strcopy(traversal, sizeof(traversal), "JUMP_UP");
+            }
+            else
+            {
+                strcopy(traversal, sizeof(traversal), "WALK");
+            }
+
+            ReplyToCommand(client,
+                "[TF2-RustBots]   edge %d -> %d: deltaZ=%+.1f (%s, flags=%d)",
+                pathAreaIds[index],
+                pathAreaIds[index + 1],
+                heightChange,
+                traversal,
+                edgeFlags);
         }
         return Plugin_Handled;
     }
