@@ -324,7 +324,7 @@ The `path` command is diagnostic only. `sm_rustbots_navigation_v2` defaults to `
 | Live route visualization | 0.19.0 adds `sm_rustbots_visualize_paths` with green walk, orange jump and blue drop beams; SourcePawn compile passes with 1.13.0.7344; live TF2 verification pending |
 | Live movement diagnostics | 0.20.0 compares Rust commands with engine velocity/displacement; 0.21.0 adds explicit Rust zero-command reason codes; Windows/Linux CI validation pending |
 | Final destination projection into resolved nav-area footprint | Implemented in 0.22.0; Rust regression tests added; Windows/Linux CI and live Harvest validation pending |
-| Navigation V2 portal corridor and retryable recovery | Opt-in runtime switch added on `navigation-v2`; Rust tests and Windows/Linux CI pending for runtime wiring; engine sweep integration and live TF2 validation still pending |
+| Navigation V2 portal corridor and retryable recovery | Opt-in runtime switch added on `navigation-v2`; 74 Rust tests pass on Windows/Linux, native extension and ABI smoke build pass, SourcePawn compile passes; engine sweep integration and live TF2 validation pending |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
 
