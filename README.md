@@ -134,7 +134,7 @@ Version 0.19.0 adds the opt-in SourceMod ConVar `sm_rustbots_visualize_paths` (d
 
 For server and network safety, the visualizer refreshes every 0.5 seconds and draws at most four managed bots and at most 32 edges per bot per refresh. Beams are sent as short-lived temp entities to in-game clients; it uses the TF2 laserbeam sprite and creates no permanent entities. Disable it with `sm_rustbots_visualize_paths 0`.
 
-This is a route preview reconstructed by the same read-only path-query native used by `sm_rustbots_path`; it does not expose Rust's private per-bot route cache or its stuck-recovery blacklist. It therefore shows the current graph route to the assigned goal, which can differ briefly from an already cached/replanned movement route. It does not affect bot movement. Live testing is needed to confirm beam visibility and usefulness on Harvest.
+This is a route preview reconstructed by the same read-only path-query native used by `sm_rustbots_path`; it does not expose Rust's private per-bot route cache or its stuck-recovery blacklist. It therefore shows the current graph route to the assigned goal, which can differ briefly from an already cached/replanned movement route. It does not affect bot movement. Windows CI compiles both SourcePawn plugins with SourceMod 1.13.0.7344, and the Windows/Linux native test matrix passes. Live testing is still needed to confirm beam visibility and usefulness on Harvest.
 
 
 ## SourceMod extension API compatibility
@@ -246,7 +246,7 @@ The `path` command is diagnostic only. To move a bot manually, assign a destinat
 | TF2 NO_JUMP / STAIRS / AVOID / PRECISE area semantics | Extracted in 0.15.0; Rust route-cost and traversal tests pass on Windows and Linux CI; live map verification pending |
 | Physical obstacle avoidance / trace-based steering | 0.16.0 filters team-gated spawn barriers and touch-openable doors, and never cancels forward movement when no local detour is found; SourcePawn compile and live validation pending |
 | Direction-aware drop-down / jump-up traversal | 0.18.0 uses TF2's 72-unit maximum jump height and reproduces ComputePortal geometry; per-edge deltaZ diagnostics added; Windows/Linux CI passed; SourcePawn compile and live Harvest verification pending |
-| Live route visualization | 0.19.0 adds `sm_rustbots_visualize_paths` with green walk, orange jump and blue drop beams; SourcePawn compile and live TF2 verification pending |
+| Live route visualization | 0.19.0 adds `sm_rustbots_visualize_paths` with green walk, orange jump and blue drop beams; SourcePawn compile passes with 1.13.0.7344; live TF2 verification pending |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
 
