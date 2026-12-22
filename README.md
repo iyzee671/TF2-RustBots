@@ -55,6 +55,7 @@ The repository includes:
 - height-aware corridor funneling across up to eight navmesh portals, route-area hysteresis for overlapping floors, and slower cornering;
 - extraction of TF2 `NAV_MESH_OBSTACLE_TOP` (shown as `OBSTACLE`) and routing that avoids obstacle-top areas as intermediate waypoints;
 - waypoint-progress stuck detection with one quick grounded jump attempt, bidirectional blocked-portal avoidance, and A* detour fallback;
+- final destination points are projected into a hull-safe part of the resolved nav area instead of steering beyond the reachable navmesh footprint;
 - Rust selection of random, graph-reachable nav-area centres for automatic bot wandering;
 - opt-in SourceMod `sm_rustbots_wander` ConVar with arrival and long-stall retargeting;
 - SourceMod `goto` / `stop` goal commands and a read-only `sm_rustbots_path` diagnostic;
@@ -142,6 +143,10 @@ For server and network safety, the visualizer refreshes every 0.5 seconds and dr
 
 This is a route preview reconstructed by the same read-only path-query native used by `sm_rustbots_path`; it does not expose Rust's private per-bot route cache or its stuck-recovery blacklist. It therefore shows the current graph route to the assigned goal, which can differ briefly from an already cached/replanned movement route. It does not affect bot movement. Windows CI compiles both SourcePawn plugins with SourceMod 1.13.0.7344, and the Windows/Linux native test matrix passes. Live testing is still needed to confirm beam visibility and usefulness on Harvest.
 
+
+### Stage 4O — reachable final-goal projection
+
+Version 0.22.0 projects the final steering point into the resolved destination nav area's footprint. A* already snapped the requested world position to a nearby goal area, but the route follower previously kept steering toward the original coordinates. When a requested point was outside that area, a bot could finish the navmesh route and then walk directly into a wall or an inaccessible building edge. The final point is now clamped to the area rectangle with 24 units of player-hull clearance; an in-area coordinate is preserved, and an incompatible height is resolved to the area's surface height. Rust regression tests cover both out-of-area projection and preservation of valid in-area goals. This addresses unreachable final approach points; obstructions at intermediate doorways and corners still require live validation and may need a separate local-recovery improvement.
 
 ## SourceMod extension API compatibility
 
