@@ -567,8 +567,10 @@ mod tests {
         };
         assert_eq!(snap_status, STATUS_POSITION_NOT_ON_NAV);
 
-        let next_area = area(20, 0, 0, 64.0);
-        let connected_areas = [areas[0], next_area];
+        let connected_areas = [
+            area(10, 0, 1, 0.0),
+            area(20, 1, 0, 64.0),
+        ];
         let connected = [connection(10, 20, 64.0)];
         context.update_navigation(4, &connected_areas, &connected).unwrap();
         let goal = abi::SpawnAiVec3 { x: 64.0, y: 0.0, z: 0.0 };
