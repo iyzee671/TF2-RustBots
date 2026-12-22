@@ -237,13 +237,21 @@ impl SpawnAiContext {
             state.reached = false;
         }
 
-        if horizontal_distance <= 0.5 {
+        let has_horizontal_target = horizontal_distance > 0.5;
+        if !has_horizontal_target && dz.abs() <= 0.5 {
             return action;
         }
 
-        let yaw = dy.atan2(dx).to_degrees();
+        // A vertically separated portal can be directly above/below the bot.
+        // In that case preserve its current yaw and avoid driving in an
+        // arbitrary horizontal direction, but still run stuck/jump recovery.
+        let yaw = if has_horizontal_target {
+            dy.atan2(dx).to_degrees()
+        } else {
+            player.eye_angles.y
+        };
         action.flags = SPAWN_AI_ACTION_SET_MOVEMENT | SPAWN_AI_ACTION_SET_VIEW_ANGLES;
-        action.forward_move = BOT_NAV_MOVE_SPEED;
+        action.forward_move = if has_horizontal_target { BOT_NAV_MOVE_SPEED } else { 0.0 };
         action.side_move = 0.0;
         action.up_move = 0.0;
         action.view_angles = abi::SpawnAiVec3 {
@@ -1262,6 +1270,58 @@ mod tests {
         assert_eq!(state.avoided_edges, vec![(30, 20)]);
         assert_eq!(state.route, vec![30, 40, 20]);
         assert_eq!(state.stuck_jump_attempts, 0);
+    }
+
+    #[test]
+    fn vertical_only_portal_target_still_allows_stuck_jump_recovery() {
+        let areas = [
+            SpawnAiNavAreaSnapshot {
+                struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
+                area_id: 10,
+                flags: 0,
+                first_connection: 0,
+                connection_count: 1,
+                center: abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 },
+                half_width: 32.0,
+                half_depth: 32.0,
+            },
+            SpawnAiNavAreaSnapshot {
+                struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
+                area_id: 20,
+                flags: 0,
+                first_connection: 1,
+                connection_count: 0,
+                center: abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 64.0 },
+                half_width: 32.0,
+                half_depth: 32.0,
+            },
+        ];
+        let connections = [SpawnAiNavConnectionSnapshot {
+            struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+            from_area_id: 10,
+            to_area_id: 20,
+            flags: 0,
+            traversal_cost: 64.0,
+            portal_center: abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 32.0 },
+        }];
+        let mut context = SpawnAiContext::new();
+        context.update_navigation(1, &areas, &connections).unwrap();
+
+        let mut bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        bot.goal_position = abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 64.0 };
+        let mut player = navigation_test_player(0.0, 77);
+        player.flags |= SPAWN_AI_PLAYER_GROUNDED;
+
+        let approach = context.action_for_bot(&bot, Some(&player), 1.0);
+        assert_eq!(approach.forward_move, 0.0);
+        assert!(approach.flags & SPAWN_AI_ACTION_SET_MOVEMENT != 0);
+
+        // The horizontal portal delta is zero, but its height is not. The
+        // old early return skipped this timer and never emitted a jump.
+        let stuck = context.action_for_bot(&bot, Some(&player), 1.9);
+        assert_eq!(stuck.forward_move, 0.0);
+        assert_ne!(stuck.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+        assert_eq!(stuck.buttons, BOT_NAV_BUTTON_JUMP);
     }
 
     #[test]
