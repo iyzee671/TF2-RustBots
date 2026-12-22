@@ -1255,7 +1255,7 @@ mod tests {
         let reroute = context.action_for_bot(&bot, Some(&airborne), 5.5);
         assert_eq!(reroute.forward_move, 0.0);
         let state = context.bot_navigation.get(&2).unwrap();
-        assert_eq!(state.avoided_edges, vec![(10, 20)]);
+        assert_eq!(state.avoided_edges, vec![(10, 20), (20, 10)]);
         assert_eq!(state.route, vec![10, 30, 20]);
         assert_eq!(state.stuck_jump_attempts, 0);
 
@@ -1386,7 +1386,7 @@ mod tests {
         let reroute = context.action_for_bot(&bot, Some(&airborne), 5.5);
         assert_eq!(reroute.forward_move, 0.0);
         let state = context.bot_navigation.get(&2).unwrap();
-        assert_eq!(state.avoided_edges, vec![(30, 20)]);
+        assert_eq!(state.avoided_edges, vec![(30, 20), (20, 30)]);
         assert_eq!(state.route, vec![30, 40, 20]);
         assert_eq!(state.stuck_jump_attempts, 0);
     }
