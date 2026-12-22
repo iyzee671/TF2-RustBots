@@ -344,7 +344,7 @@ Compile both plugins from `sourcemod/scripting/` with SourceMod's `spcomp.exe` a
 
 The `tf2_rustbots.inc` include declares the extension dependency and native interfaces, including grounded-state input and returned jump-button actions. Place the compiled `.smx` files under `tf/addons/sourcemod/plugins/`.
 
-Compile the plugin after updating the repository so the `sm_rustbots_path`, `sm_rustbots_goto`, `sm_rustbots_stop` commands, the `sm_rustbots_wander`, `sm_rustbots_capture_point` and `sm_rustbots_local_avoidance` ConVars and the random-goal native declaration are included.
+Compile the plugin after updating the repository so the `sm_rustbots_path`, `sm_rustbots_goto`, `sm_rustbots_stop` commands, the `sm_rustbots_wander`, `sm_rustbots_capture_point`, `sm_rustbots_combat` and `sm_rustbots_local_avoidance` ConVars and the random-goal native declaration are included.
 
 ## Test commands
 

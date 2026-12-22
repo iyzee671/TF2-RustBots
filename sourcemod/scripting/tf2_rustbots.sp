@@ -761,6 +761,7 @@ public Action OnPlayerRunCmd(
         sideMove,
         upMove,
         desiredYaw,
+        movementYaw,
         actionFlags,
         buttonMask,
         buttonValues,
@@ -866,6 +867,32 @@ int FindNearestVisibleCombatTarget(
     return bestTarget;
 }
 
+void RecenterCombatPitch(int client, float commandAngles[3])
+{
+    float now = GetGameTime();
+    float deltaTime = 1.0 / 66.0;
+    if (g_CombatLastUpdateTime[client] > 0.0)
+    {
+        deltaTime = now - g_CombatLastUpdateTime[client];
+        deltaTime = FloatMax(0.001, FloatMin(0.05, deltaTime));
+    }
+    g_CombatLastUpdateTime[client] = now;
+
+    float maximumPitchStep = TF2RB_COMBAT_PITCH_RATE * deltaTime;
+    if (commandAngles[0] > maximumPitchStep)
+    {
+        commandAngles[0] -= maximumPitchStep;
+    }
+    else if (commandAngles[0] < -maximumPitchStep)
+    {
+        commandAngles[0] += maximumPitchStep;
+    }
+    else
+    {
+        commandAngles[0] = 0.0;
+    }
+}
+
 void ApplyBasicCombat(int client, int &buttons, float commandAngles[3])
 {
     // Do not let a previous command leave primary fire latched.
@@ -878,7 +905,7 @@ void ApplyBasicCombat(int client, int &buttons, float commandAngles[3])
     {
         g_CombatTarget[client] = -1;
         g_CombatHasAimState[client] = false;
-        g_CombatLastUpdateTime[client] = 0.0;
+        RecenterCombatPitch(client, commandAngles);
         return;
     }
 
@@ -929,6 +956,7 @@ void ApplyBasicCombat(int client, int &buttons, float commandAngles[3])
     {
         g_CombatTarget[client] = -1;
         g_CombatHasAimState[client] = false;
+        RecenterCombatPitch(client, commandAngles);
         return;
     }
 
@@ -1018,6 +1046,7 @@ void MaybePrintBotDiagnostics(
     float rustSide,
     float rustUp,
     float rustYaw,
+    float movementYaw,
     int actionFlags,
     int buttonMask,
     int buttonValues,
@@ -1105,7 +1134,7 @@ void MaybePrintBotDiagnostics(
     }
 
     PrintToServer(
-        "[TF2-RustBots][DIAG] bot=%d state=%s reason=%s(%d) status=%d grounded=%d pos=(%.0f %.0f %.0f) vel=(%.1f %.1f %.1f) speed2d=%.1f moved1s=%.1f rustMove=(%.1f %.1f %.1f) finalMove=(%.1f %.1f %.1f) yaw=(rust %.1f final %.1f) local=(%d %.1f) actions=%d jump=(mask %d values %d applied %d) goal=(%.0f %.0f %.0f)",
+        "[TF2-RustBots][DIAG] bot=%d state=%s reason=%s(%d) status=%d grounded=%d pos=(%.0f %.0f %.0f) vel=(%.1f %.1f %.1f) speed2d=%.1f moved1s=%.1f rustMove=(%.1f %.1f %.1f) finalMove=(%.1f %.1f %.1f) yaw=(view %.1f final %.1f) moveYaw=%.1f local=(%d %.1f) actions=%d jump=(mask %d values %d applied %d) goal=(%.0f %.0f %.0f)",
         client,
         state,
         reasonName,
@@ -1118,7 +1147,7 @@ void MaybePrintBotDiagnostics(
         displacement2D,
         rustForward, rustSide, rustUp,
         commandMove[0], commandMove[1], commandMove[2],
-        rustYaw, commandAngles[1],
+        rustYaw, commandAngles[1], movementYaw,
         g_LocalSteeringState[client],
         g_LocalSteeringYawOffset[client],
         actionFlags,
