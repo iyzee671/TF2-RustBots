@@ -13,7 +13,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.11.0",
+    version = "0.12.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -23,6 +23,19 @@ bool g_PendingBot[MAXPLAYERS + 1];
 int g_PendingUserId[MAXPLAYERS + 1];
 int g_LastReportedStatus[MAXPLAYERS + 1];
 int g_NextBotNumber = 1;
+
+ConVar g_hAutoWander;
+bool g_WanderGoalActive[MAXPLAYERS + 1];
+bool g_WanderManualOverride[MAXPLAYERS + 1];
+float g_WanderGoal[MAXPLAYERS + 1][3];
+float g_WanderLastOrigin[MAXPLAYERS + 1][3];
+float g_WanderLastProgressTime[MAXPLAYERS + 1];
+
+#define TF2RB_WANDER_MIN_DISTANCE 384.0
+#define TF2RB_WANDER_MAX_DISTANCE 4096.0
+#define TF2RB_WANDER_REACHED_DISTANCE 96.0
+#define TF2RB_WANDER_PROGRESS_DISTANCE 48.0
+#define TF2RB_WANDER_STUCK_TIMEOUT 12.0
 
 public void OnPluginStart()
 {
@@ -44,8 +57,20 @@ public void OnPluginStart()
     RegAdminCmd("sm_rustbots_stop", Command_Stop, ADMFLAG_GENERIC,
         "Clears a managed bot's destination and stops it.");
 
+    g_hAutoWander = CreateConVar(
+        "sm_rustbots_wander",
+        "0",
+        "When enabled, managed bots automatically travel to random reachable navmesh areas.",
+        FCVAR_NOTIFY,
+        true,
+        0.0,
+        true,
+        1.0);
+    HookConVarChange(g_hAutoWander, OnAutoWanderChanged);
+    CreateTimer(1.0, Timer_AutoWander, _, TIMER_REPEAT);
+
     PrintToServer(
-        "[TF2-RustBots] Stage 4F ready; ABI %d. Use sm_rustbots_add and sm_rustbots_goto.",
+        "[TF2-RustBots] Stage 4G ready; ABI %d. Use sm_rustbots_add, sm_rustbots_goto or sm_rustbots_wander.",
         TF2RustBots_GetAbiVersion());
 }
 
@@ -159,6 +184,8 @@ public void Frame_InitializeBot(any userId)
     g_ManagedBot[bot] = true;
     g_ManagedUserId[bot] = userId;
     g_LastReportedStatus[bot] = 0;
+    g_WanderGoalActive[bot] = false;
+    g_WanderManualOverride[bot] = false;
 
     PrintToServer(
         "[TF2-RustBots] Managed bot ready: %N (client %d, userid %d).",
@@ -357,6 +384,9 @@ public Action Command_Goto(int client, int args)
         return Plugin_Handled;
     }
 
+    g_WanderManualOverride[bot] = true;
+    g_WanderGoalActive[bot] = false;
+
     ReplyToCommand(client,
         "[TF2-RustBots] Destination set for %N: (%.1f, %.1f, %.1f).",
         bot, goal[0], goal[1], goal[2]);
@@ -383,6 +413,8 @@ public Action Command_Stop(int client, int args)
     }
 
     TF2RustBots_ClearBotGoal(bot);
+    g_WanderManualOverride[bot] = true;
+    g_WanderGoalActive[bot] = false;
     ReplyToCommand(client,
         "[TF2-RustBots] Cleared destination for %N; movement will stop on its next command tick.",
         bot);
@@ -473,7 +505,7 @@ public Action OnPlayerRunCmd(
     }
 
     // Stage 4E applies Rust movement, yaw and explicit button-mask actions.
-    // The first button action is a one-command jump pulse; combat remains off.
+    // Movement, jump recovery and auto-wander goals are applied through the same command path; combat remains off.
     return Plugin_Continue;
 }
 
@@ -553,4 +585,158 @@ void ClearBotState(int client)
     g_PendingBot[client] = false;
     g_PendingUserId[client] = 0;
     g_LastReportedStatus[client] = 0;
+    g_WanderGoalActive[client] = false;
+    g_WanderManualOverride[client] = false;
+    g_WanderLastProgressTime[client] = 0.0;
+    for (int axis = 0; axis < 3; axis++)
+    {
+        g_WanderGoal[client][axis] = 0.0;
+        g_WanderLastOrigin[client][axis] = 0.0;
+    }
+}
+
+public void OnAutoWanderChanged(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+    bool enabled = StringToInt(newValue) != 0;
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!IsTrackedBotCurrent(client))
+        {
+            continue;
+        }
+
+        g_WanderGoalActive[client] = false;
+        g_WanderManualOverride[client] = !enabled;
+    }
+
+    if (enabled)
+    {
+        PrintToServer("[TF2-RustBots] Automatic navmesh wandering enabled.");
+    }
+    else
+    {
+        PrintToServer("[TF2-RustBots] Automatic navmesh wandering disabled; current goals are left unchanged.");
+    }
+}
+
+public Action Timer_AutoWander(Handle timer)
+{
+    if (g_hAutoWander == null || !g_hAutoWander.BoolValue)
+    {
+        return Plugin_Continue;
+    }
+
+    float now = GetGameTime();
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!IsTrackedBotCurrent(client) || g_WanderManualOverride[client])
+        {
+            continue;
+        }
+
+        if (!g_WanderGoalActive[client])
+        {
+            AssignRandomWanderGoal(client);
+            continue;
+        }
+
+        float origin[3];
+        GetClientAbsOrigin(client, origin);
+
+        float dx = origin[0] - g_WanderGoal[client][0];
+        float dy = origin[1] - g_WanderGoal[client][1];
+        float dz = origin[2] - g_WanderGoal[client][2];
+        if (dx * dx + dy * dy <= TF2RB_WANDER_REACHED_DISTANCE * TF2RB_WANDER_REACHED_DISTANCE
+            && FloatAbs(dz) <= 128.0)
+        {
+            g_WanderGoalActive[client] = false;
+            AssignRandomWanderGoal(client);
+            continue;
+        }
+
+        float movedX = origin[0] - g_WanderLastOrigin[client][0];
+        float movedY = origin[1] - g_WanderLastOrigin[client][1];
+        if (movedX * movedX + movedY * movedY
+            >= TF2RB_WANDER_PROGRESS_DISTANCE * TF2RB_WANDER_PROGRESS_DISTANCE)
+        {
+            g_WanderLastOrigin[client][0] = origin[0];
+            g_WanderLastOrigin[client][1] = origin[1];
+            g_WanderLastOrigin[client][2] = origin[2];
+            g_WanderLastProgressTime[client] = now;
+        }
+        else if (now - g_WanderLastProgressTime[client] >= TF2RB_WANDER_STUCK_TIMEOUT)
+        {
+            // The core normally replans around blocked portals. This outer
+            // timeout is a final safety net so auto-wandering does not remain
+            // latched to a destination after navigation has exhausted its
+            // alternatives.
+            g_WanderGoalActive[client] = false;
+            AssignRandomWanderGoal(client);
+        }
+    }
+
+    return Plugin_Continue;
+}
+
+bool AssignRandomWanderGoal(int client)
+{
+    if (!IsTrackedBotCurrent(client))
+    {
+        return false;
+    }
+
+    float goalX = 0.0;
+    float goalY = 0.0;
+    float goalZ = 0.0;
+    bool selected = false;
+
+    // Try several independent seeds so successive destinations are unlikely
+    // to select the same area centre.
+    for (int attempt = 0; attempt < 4; attempt++)
+    {
+        if (!TF2RustBots_SetRandomBotGoal(
+            client,
+            TF2RB_WANDER_MIN_DISTANCE,
+            TF2RB_WANDER_MAX_DISTANCE,
+            GetURandomInt(),
+            GetGameTime(),
+            goalX,
+            goalY,
+            goalZ))
+        {
+            continue;
+        }
+
+        float dx = goalX - g_WanderGoal[client][0];
+        float dy = goalY - g_WanderGoal[client][1];
+        if (!g_WanderGoalActive[client]
+            || dx * dx + dy * dy > 256.0 * 256.0
+            || attempt == 3)
+        {
+            selected = true;
+            break;
+        }
+    }
+
+    if (!selected)
+    {
+        return false;
+    }
+
+    g_WanderGoal[client][0] = goalX;
+    g_WanderGoal[client][1] = goalY;
+    g_WanderGoal[client][2] = goalZ;
+
+    float origin[3];
+    GetClientAbsOrigin(client, origin);
+    g_WanderLastOrigin[client][0] = origin[0];
+    g_WanderLastOrigin[client][1] = origin[1];
+    g_WanderLastOrigin[client][2] = origin[2];
+    g_WanderLastProgressTime[client] = GetGameTime();
+    g_WanderGoalActive[client] = true;
+
+    PrintToServer(
+        "[TF2-RustBots] %N wandering to random navmesh goal (%.0f, %.0f, %.0f).",
+        client, goalX, goalY, goalZ);
+    return true;
 }
