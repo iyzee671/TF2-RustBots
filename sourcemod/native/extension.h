@@ -32,6 +32,11 @@ public:
     bool GetBotHull(int client, SpawnAiVec3 *mins, SpawnAiVec3 *maxs) const noexcept;
     bool SetBotGoal(int client, SpawnAiVec3 goalPosition) noexcept;
     bool ClearBotGoal(int client) noexcept;
+    bool GetNavConnectionInfo(
+        uint32_t fromAreaId,
+        uint32_t toAreaId,
+        float *heightChange,
+        uint32_t *flags) const noexcept;
 
     SpawnAiStatus FindPathFromBot(
         int client,
@@ -94,6 +99,7 @@ private:
     void *navAreasVector_ = nullptr;
     std::vector<SpawnAiNavAreaSnapshot> navAreasSnapshot_;
     std::vector<SpawnAiNavConnectionSnapshot> navConnectionsSnapshot_;
+    std::vector<float> navConnectionHeightChanges_;
     uint32_t navSnapshotGeneration_ = 0;
     double nextNavSnapshotAttemptTime_ = 0.0;
     bool navSnapshotReady_ = false;
