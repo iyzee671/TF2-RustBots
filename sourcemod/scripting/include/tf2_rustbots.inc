@@ -84,6 +84,22 @@ native bool TF2RustBots_SetRandomBotGoal(
 
 #define TF2RB_ACTION_SET_VIEW_ANGLES (1 << 0)
 #define TF2RB_ACTION_SET_MOVEMENT (1 << 1)
+#define TF2RB_DEBUG_NONE 0
+#define TF2RB_DEBUG_MOVING 1
+#define TF2RB_DEBUG_FAILED_LATCHED 2
+#define TF2RB_DEBUG_GOAL_AREA_NOT_FOUND 3
+#define TF2RB_DEBUG_CURRENT_AREA_NOT_FOUND 4
+#define TF2RB_DEBUG_INITIAL_ROUTE_FAILED 5
+#define TF2RB_DEBUG_REBUILD_ROUTE_FAILED 6
+#define TF2RB_DEBUG_STEERING_TARGET_REBUILD_FAILED 7
+#define TF2RB_DEBUG_STEERING_TARGET_MISSING 8
+#define TF2RB_DEBUG_GOAL_REACHED 9
+#define TF2RB_DEBUG_REACHED_HOLD 10
+#define TF2RB_DEBUG_TARGET_AT_POSITION 11
+#define TF2RB_DEBUG_STUCK_JUMP 12
+#define TF2RB_DEBUG_STUCK_REPLANNED 13
+#define TF2RB_DEBUG_NO_ALTERNATE_ROUTE 14
+
 #define TF2RB_ACTION_SET_BUTTONS (1 << 2)
 
 /**
@@ -120,7 +136,8 @@ native int TF2RustBots_TickBot(
     float &desiredYaw,
     int &buttonMask,
     int &buttonValues,
-    int &actionFlags);
+    int &actionFlags,
+    int &debugReason);
 
 /**
  * Finds a route from a managed bot's current origin to a world-space goal.
