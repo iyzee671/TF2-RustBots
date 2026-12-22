@@ -2,6 +2,11 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <limits>
+#include <new>
+
+#include <nav_area.h>
 
 // The TF2 SDK player-info interface references this global-vars type
 // without including its definition; only a pointer is exposed here.
@@ -10,6 +15,66 @@ class CGlobalVars;
 #include <game/server/iplayerinfo.h>
 
 namespace {
+
+bool ResolveRipRelativeAddress(
+    const uintptr_t instructionAddress,
+    const size_t displacementOffset,
+    uintptr_t *resolvedAddress) noexcept {
+    if (resolvedAddress == nullptr || instructionAddress == 0) {
+        return false;
+    }
+
+    int32_t displacement = 0;
+    std::memcpy(
+        &displacement,
+        reinterpret_cast<const void *>(instructionAddress + displacementOffset),
+        sizeof(displacement));
+
+    const int64_t nextInstruction = static_cast<int64_t>(
+        instructionAddress + displacementOffset + sizeof(displacement));
+    const int64_t target = nextInstruction + static_cast<int64_t>(displacement);
+    if (target <= 0) {
+        return false;
+    }
+
+    *resolvedAddress = static_cast<uintptr_t>(target);
+    return true;
+}
+
+bool IsFiniteVector(const Vector &value) noexcept {
+    return std::isfinite(value.x)
+        && std::isfinite(value.y)
+        && std::isfinite(value.z);
+}
+
+Vector EstimatePortalCenter(const CNavArea *from, const CNavArea *to) noexcept {
+    const Vector fromNorthWest = from->GetCorner(NORTH_WEST);
+    const Vector fromSouthEast = from->GetCorner(SOUTH_EAST);
+    const Vector toNorthWest = to->GetCorner(NORTH_WEST);
+    const Vector toSouthEast = to->GetCorner(SOUTH_EAST);
+
+    const float minX = std::max(fromNorthWest.x, toNorthWest.x);
+    const float maxX = std::min(fromSouthEast.x, toSouthEast.x);
+    const float minY = std::max(fromNorthWest.y, toNorthWest.y);
+    const float maxY = std::min(fromSouthEast.y, toSouthEast.y);
+
+    if (minX <= maxX && minY <= maxY) {
+        const float x = (minX + maxX) * 0.5f;
+        const float y = (minY + maxY) * 0.5f;
+        const float fromZ = from->GetZ(x, y);
+        const float toZ = to->GetZ(x, y);
+        if (std::isfinite(fromZ) && std::isfinite(toZ)) {
+            return Vector(x, y, (fromZ + toZ) * 0.5f);
+        }
+    }
+
+    const Vector &fromCenter = from->GetCenter();
+    const Vector &toCenter = to->GetCenter();
+    return Vector(
+        (fromCenter.x + toCenter.x) * 0.5f,
+        (fromCenter.y + toCenter.y) * 0.5f,
+        (fromCenter.z + toCenter.z) * 0.5f);
+}
 
 cell_t Native_IsCoreReady(SourcePawn::IPluginContext *, const cell_t *) {
     return g_TF2RustBots.IsCoreReady() ? 1 : 0;
@@ -91,6 +156,7 @@ bool TF2RustBotsExtension::SDK_OnLoad(
 
     playerhelpers->AddClientListener(this);
     ClearAllBotRegistrations();
+    InitializeNavMeshAccess();
 
     smutils->LogMessage(
         myself,
@@ -110,6 +176,7 @@ void TF2RustBotsExtension::SDK_OnUnload() {
     }
 
     ClearAllBotRegistrations();
+    ShutdownNavMeshAccess();
     core_.Shutdown();
     smutils->LogMessage(myself, "Rust AI core shut down.");
 }
@@ -136,10 +203,12 @@ void TF2RustBotsExtension::OnCoreMapStart(
         mapGeneration_ = 1;
     }
     ClearAllBotRegistrations();
+    ClearNavigationSnapshot();
 }
 
 void TF2RustBotsExtension::OnCoreMapEnd() {
     ClearAllBotRegistrations();
+    ClearNavigationSnapshot();
 }
 
 bool TF2RustBotsExtension::IsValidClientIndex(const int client) const noexcept {
@@ -189,6 +258,295 @@ void TF2RustBotsExtension::ReportSnapshotFailure(
         client,
         registration.userId,
         reason);
+}
+
+bool TF2RustBotsExtension::InitializeNavMeshAccess() noexcept {
+    if (gameconfs == nullptr) {
+        smutils->LogMessage(myself, "Navmesh unavailable: SourceMod game config interface is missing.");
+        return false;
+    }
+
+    char error[512]{};
+    if (!gameconfs->LoadGameConfigFile("tf2_rustbots", &navGameConfig_, error, sizeof(error))) {
+        navGameConfig_ = nullptr;
+        smutils->LogMessage(
+            myself,
+            "Navmesh lookup disabled: could not load gamedata/tf2_rustbots.txt (%s).",
+            error[0] != '\0' ? error : "no gamedata error details");
+        return false;
+    }
+
+    void *signatureAddress = nullptr;
+    if (!navGameConfig_->GetMemSig("TheNavAreas", &signatureAddress)
+        || signatureAddress == nullptr) {
+        smutils->LogMessage(
+            myself,
+            "Navmesh lookup disabled: gamedata signature TheNavAreas was not found for this TF2 build.");
+        return false;
+    }
+
+    uintptr_t vectorAddress = reinterpret_cast<uintptr_t>(signatureAddress);
+
+#if defined(_WIN32)
+    // The Windows gamedata signature begins at CNavMesh::CommandNavUpdateLighting.
+    // Validate all three RIP-relative references before trusting the global address.
+    uintptr_t expectedCountAddress = 0;
+    uintptr_t firstCountReference = 0;
+    uintptr_t secondCountReference = 0;
+    uintptr_t messageAddress = 0;
+    if (!ResolveRipRelativeAddress(vectorAddress, 3, &expectedCountAddress)
+        || !ResolveRipRelativeAddress(vectorAddress, 34, &firstCountReference)
+        || !ResolveRipRelativeAddress(vectorAddress, 45, &secondCountReference)
+        || !ResolveRipRelativeAddress(vectorAddress, 52, &messageAddress)
+        || firstCountReference != expectedCountAddress + 16
+        || secondCountReference != expectedCountAddress + 16) {
+        smutils->LogMessage(
+            myself,
+            "Navmesh lookup disabled: TF2 nav_update_lighting signature references did not validate.");
+        return false;
+    }
+
+    constexpr char kExpectedMessage[] = "Computed lighting for %d/%d areas\n";
+    if (std::memcmp(
+            reinterpret_cast<const void *>(messageAddress),
+            kExpectedMessage,
+            sizeof(kExpectedMessage)) != 0) {
+        smutils->LogMessage(
+            myself,
+            "Navmesh lookup disabled: TF2 nav_update_lighting message validation failed.");
+        return false;
+    }
+
+    vectorAddress = expectedCountAddress;
+#endif
+
+    if (vectorAddress == 0 || vectorAddress % alignof(void *) != 0) {
+        smutils->LogMessage(myself, "Navmesh lookup disabled: TheNavAreas address is invalid or misaligned.");
+        return false;
+    }
+
+    navAreasVector_ = reinterpret_cast<void *>(vectorAddress);
+    smutils->LogMessage(myself, "Resolved TF2 TheNavAreas vector; waiting for the map navmesh.");
+    return true;
+}
+
+void TF2RustBotsExtension::ShutdownNavMeshAccess() noexcept {
+    ClearNavigationSnapshot();
+    navAreasVector_ = nullptr;
+    if (navGameConfig_ != nullptr && gameconfs != nullptr) {
+        gameconfs->CloseGameConfigFile(navGameConfig_);
+        navGameConfig_ = nullptr;
+    }
+}
+
+void TF2RustBotsExtension::ClearNavigationSnapshot() noexcept {
+    navAreasSnapshot_.clear();
+    navConnectionsSnapshot_.clear();
+    navSnapshotGeneration_ = 0;
+    nextNavSnapshotAttemptTime_ = 0.0;
+    navSnapshotReady_ = false;
+    navSnapshotFailureLogged_ = false;
+}
+
+bool TF2RustBotsExtension::EnsureNavigationSnapshot(
+    const double gameTimeSeconds) noexcept {
+    if (navSnapshotReady_ && navSnapshotGeneration_ == mapGeneration_) {
+        return true;
+    }
+    if (navAreasVector_ == nullptr || gameTimeSeconds < nextNavSnapshotAttemptTime_) {
+        return false;
+    }
+
+    // Some map-load sequences expose an empty global vector briefly. Retry
+    // periodically until the nav data appears rather than rebuilding every
+    // bot command or treating an empty startup vector as the completed mesh.
+    nextNavSnapshotAttemptTime_ = gameTimeSeconds + 0.5;
+    return BuildNavigationSnapshot();
+}
+
+bool TF2RustBotsExtension::BuildNavigationSnapshot() noexcept {
+    try {
+        auto *sourceAreas = static_cast<NavAreaVector *>(navAreasVector_);
+        const int sourceAreaCount = sourceAreas->Count();
+        if (sourceAreaCount <= 0) {
+            return false;
+        }
+        if (static_cast<uint32_t>(sourceAreaCount) > SPAWN_AI_MAX_NAV_AREAS) {
+            if (!navSnapshotFailureLogged_) {
+                navSnapshotFailureLogged_ = true;
+                smutils->LogMessage(
+                    myself,
+                    "Navmesh extraction rejected: %d areas exceeds ABI limit %u.",
+                    sourceAreaCount,
+                    SPAWN_AI_MAX_NAV_AREAS);
+            }
+            return false;
+        }
+
+        std::vector<SpawnAiNavAreaSnapshot> areas;
+        std::vector<SpawnAiNavConnectionSnapshot> connections;
+        areas.reserve(static_cast<size_t>(sourceAreaCount));
+
+        for (int areaIndex = 0; areaIndex < sourceAreaCount; ++areaIndex) {
+            CNavArea *area = (*sourceAreas)[areaIndex];
+            if (area == nullptr) {
+                if (!navSnapshotFailureLogged_) {
+                    navSnapshotFailureLogged_ = true;
+                    smutils->LogMessage(myself, "Navmesh extraction rejected: area %d is null.", areaIndex);
+                }
+                return false;
+            }
+
+            const Vector &center = area->GetCenter();
+            const float sizeX = area->GetSizeX();
+            const float sizeY = area->GetSizeY();
+            if (!IsFiniteVector(center)
+                || !std::isfinite(sizeX)
+                || !std::isfinite(sizeY)
+                || sizeX < 0.0f
+                || sizeY < 0.0f) {
+                if (!navSnapshotFailureLogged_) {
+                    navSnapshotFailureLogged_ = true;
+                    smutils->LogMessage(
+                        myself,
+                        "Navmesh extraction rejected: area %u has invalid geometry.",
+                        area->GetID());
+                }
+                return false;
+            }
+
+            SpawnAiNavAreaSnapshot snapshot{};
+            snapshot.struct_size = static_cast<uint32_t>(sizeof(snapshot));
+            snapshot.area_id = area->GetID();
+            snapshot.first_connection = static_cast<uint32_t>(connections.size());
+            snapshot.center = SpawnAiVec3{center.x, center.y, center.z};
+            snapshot.half_width = sizeX * 0.5f;
+            snapshot.half_depth = sizeY * 0.5f;
+
+            const int attributes = area->GetAttributes();
+            if (attributes & NAV_MESH_CROUCH) {
+                snapshot.flags |= SPAWN_AI_NAV_CROUCH;
+            }
+            if (attributes & NAV_MESH_JUMP) {
+                snapshot.flags |= SPAWN_AI_NAV_JUMP;
+            }
+            if (area->IsBlocked(TEAM_ANY)) {
+                snapshot.flags |= SPAWN_AI_NAV_BLOCKED;
+            }
+
+            for (int direction = 0; direction < NUM_DIRECTIONS; ++direction) {
+                const int adjacentCount = area->GetAdjacentCount(
+                    static_cast<NavDirType>(direction));
+                if (adjacentCount < 0) {
+                    if (!navSnapshotFailureLogged_) {
+                        navSnapshotFailureLogged_ = true;
+                        smutils->LogMessage(
+                            myself,
+                            "Navmesh extraction rejected: area %u has a negative adjacency count.",
+                            area->GetID());
+                    }
+                    return false;
+                }
+
+                for (int adjacentIndex = 0; adjacentIndex < adjacentCount; ++adjacentIndex) {
+                    CNavArea *adjacent = area->GetAdjacentArea(
+                        static_cast<NavDirType>(direction),
+                        adjacentIndex);
+                    if (adjacent == nullptr) {
+                        if (!navSnapshotFailureLogged_) {
+                            navSnapshotFailureLogged_ = true;
+                            smutils->LogMessage(
+                                myself,
+                                "Navmesh extraction rejected: area %u has a null adjacent area.",
+                                area->GetID());
+                        }
+                        return false;
+                    }
+
+                    const Vector &adjacentCenter = adjacent->GetCenter();
+                    const float dx = adjacentCenter.x - center.x;
+                    const float dy = adjacentCenter.y - center.y;
+                    const float dz = adjacentCenter.z - center.z;
+                    const float traversalCost = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (!IsFiniteVector(adjacentCenter)
+                        || !std::isfinite(traversalCost)
+                        || traversalCost <= 0.0f) {
+                        if (!navSnapshotFailureLogged_) {
+                            navSnapshotFailureLogged_ = true;
+                            smutils->LogMessage(
+                                myself,
+                                "Navmesh extraction rejected: edge %u -> %u has invalid geometry or cost.",
+                                area->GetID(),
+                                adjacent->GetID());
+                        }
+                        return false;
+                    }
+
+                    if (connections.size() >= SPAWN_AI_MAX_NAV_CONNECTIONS) {
+                        if (!navSnapshotFailureLogged_) {
+                            navSnapshotFailureLogged_ = true;
+                            smutils->LogMessage(
+                                myself,
+                                "Navmesh extraction rejected: connection count exceeds ABI limit %u.",
+                                SPAWN_AI_MAX_NAV_CONNECTIONS);
+                        }
+                        return false;
+                    }
+
+                    const Vector portal = EstimatePortalCenter(area, adjacent);
+                    if (!IsFiniteVector(portal)) {
+                        if (!navSnapshotFailureLogged_) {
+                            navSnapshotFailureLogged_ = true;
+                            smutils->LogMessage(myself, "Navmesh extraction rejected: invalid portal estimate.");
+                        }
+                        return false;
+                    }
+
+                    SpawnAiNavConnectionSnapshot connection{};
+                    connection.struct_size = static_cast<uint32_t>(sizeof(connection));
+                    connection.from_area_id = area->GetID();
+                    connection.to_area_id = adjacent->GetID();
+                    connection.traversal_cost = traversalCost;
+                    connection.portal_center = SpawnAiVec3{portal.x, portal.y, portal.z};
+                    connections.push_back(connection);
+                }
+            }
+
+            const size_t connectionCount = connections.size()
+                - static_cast<size_t>(snapshot.first_connection);
+            if (connectionCount > std::numeric_limits<uint32_t>::max()) {
+                return false;
+            }
+            snapshot.connection_count = static_cast<uint32_t>(connectionCount);
+            areas.push_back(snapshot);
+        }
+
+        navAreasSnapshot_.swap(areas);
+        navConnectionsSnapshot_.swap(connections);
+        navSnapshotGeneration_ = mapGeneration_;
+        navSnapshotReady_ = true;
+        navSnapshotFailureLogged_ = false;
+
+        smutils->LogMessage(
+            myself,
+            "Copied TF2 navmesh for map generation %u: %u areas, %u walking connections.",
+            mapGeneration_,
+            static_cast<unsigned>(navAreasSnapshot_.size()),
+            static_cast<unsigned>(navConnectionsSnapshot_.size()));
+        return true;
+    } catch (const std::bad_alloc &) {
+        if (!navSnapshotFailureLogged_) {
+            navSnapshotFailureLogged_ = true;
+            smutils->LogMessage(myself, "Navmesh extraction failed: out of memory.");
+        }
+        return false;
+    } catch (...) {
+        if (!navSnapshotFailureLogged_) {
+            navSnapshotFailureLogged_ = true;
+            smutils->LogMessage(myself, "Navmesh extraction failed with an unexpected native exception.");
+        }
+        return false;
+    }
 }
 
 bool TF2RustBotsExtension::RegisterBot(const int client) noexcept {
@@ -390,6 +748,13 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
     world.game_time_seconds = gameTimeSeconds;
     world.players = &player;
     world.player_count = 1;
+
+    if (EnsureNavigationSnapshot(gameTimeSeconds)) {
+        world.nav_areas = navAreasSnapshot_.data();
+        world.nav_area_count = static_cast<uint32_t>(navAreasSnapshot_.size());
+        world.nav_connections = navConnectionsSnapshot_.data();
+        world.nav_connection_count = static_cast<uint32_t>(navConnectionsSnapshot_.size());
+    }
 
     SpawnAiBotInput bot{};
     bot.struct_size = static_cast<uint32_t>(sizeof(bot));
