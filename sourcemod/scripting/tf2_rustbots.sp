@@ -46,11 +46,11 @@ float g_WanderLastProgressTime[MAXPLAYERS + 1];
 #define TF2RB_WANDER_PROGRESS_DISTANCE 48.0
 #define TF2RB_WANDER_STUCK_TIMEOUT 12.0
 
-#define TF2RB_PATH_VISUALIZE_INTERVAL 0.35
-#define TF2RB_PATH_VISUALIZE_BEAM_LIFE 0.45
+#define TF2RB_PATH_VISUALIZE_INTERVAL 0.5
+#define TF2RB_PATH_VISUALIZE_BEAM_LIFE 0.65
 #define TF2RB_PATH_VISUALIZE_BEAM_WIDTH 2.5
 #define TF2RB_PATH_VISUALIZE_MAX_BOTS 4
-#define TF2RB_PATH_VISUALIZE_MAX_EDGES 64
+#define TF2RB_PATH_VISUALIZE_MAX_EDGES 32
 
 public void OnPluginStart()
 {
@@ -94,7 +94,7 @@ public void OnPluginStart()
     g_hVisualizePaths = CreateConVar(
         "sm_rustbots_visualize_paths",
         "0",
-        "Draw current navmesh route previews with colored beams (max 4 bots, 64 edges each).",
+        "Draw navmesh route previews with colored beams (max 4 bots, 32 edges each).",
         FCVAR_NOTIFY,
         true,
         0.0,
