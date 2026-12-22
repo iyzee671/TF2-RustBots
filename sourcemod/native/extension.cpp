@@ -680,6 +680,13 @@ bool TF2RustBotsExtension::BuildNavigationSnapshot() noexcept {
             if (attributes & NAV_MESH_JUMP) {
                 snapshot.flags |= SPAWN_AI_NAV_JUMP;
             }
+            // "OBSTACLE" in TF2's nav editor is NAV_MESH_OBSTACLE_TOP:
+            // a designated climb point on the tip of an obstacle. Preserve
+            // it so the walking-only Rust navigator can avoid treating it as
+            // an ordinary intermediate floor area.
+            if (attributes & NAV_MESH_OBSTACLE_TOP) {
+                snapshot.flags |= SPAWN_AI_NAV_OBSTACLE_TOP;
+            }
             // Do not bake IsBlocked() into this per-map cache: doors,
             // func_nav_blockers and TF round-state can change at runtime.
             // A live blocked-area overlay will be added in a later milestone.
