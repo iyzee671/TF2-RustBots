@@ -64,8 +64,11 @@ Vector EstimatePortalCenter(const CNavArea *from, const CNavArea *to) noexcept {
     if (minX <= maxX && minY <= maxY) {
         const float x = (minX + maxX) * 0.5f;
         const float y = (minY + maxY) * 0.5f;
-        const float fromZ = from->GetZ(x, y);
-        const float toZ = to->GetZ(x, y);
+        // Keep this extraction free of non-inline CNavArea calls: the
+        // extension does not link against server.dll. The shared boundary
+        // gives us exact XY; centre heights provide a stable Z estimate.
+        const float fromZ = from->GetCenter().z;
+        const float toZ = to->GetCenter().z;
         if (std::isfinite(fromZ) && std::isfinite(toZ)) {
             return Vector(x, y, (fromZ + toZ) * 0.5f);
         }
