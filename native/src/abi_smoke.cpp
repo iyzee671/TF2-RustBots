@@ -140,6 +140,27 @@ int main() {
         return 4;
     }
 
+    SpawnAiVec3 randomGoal{};
+    std::uint32_t randomGoalAreaId = 0;
+    const SpawnAiStatus randomGoalStatus = core.PickRandomGoal(
+        world.map_generation,
+        start,
+        32.0f,
+        200.0f,
+        0x12345678u,
+        &randomGoal,
+        &randomGoalAreaId);
+    if (randomGoalStatus != SPAWN_AI_STATUS_OK
+        || (randomGoalAreaId != 102 && randomGoalAreaId != 103)
+        || (randomGoal.x != 64.0f && randomGoal.x != 128.0f)
+        || randomGoal.y != 0.0f
+        || randomGoal.z != 0.0f) {
+        std::cerr << "Rust random reachable goal query failed with status "
+                  << static_cast<int>(randomGoalStatus)
+                  << " (area " << randomGoalAreaId << ")\n";
+        return 5;
+    }
+
     core.Shutdown();
     std::cout << "TF2-RustBots ABI and route-query smoke test passed (version "
               << SPAWN_AI_ABI_VERSION << ")\n";
