@@ -26,9 +26,9 @@ const BOT_NAV_SNAP_DISTANCE: f32 = 512.0;
 const BOT_NAV_MAX_EXPANSIONS: usize = 8192;
 const BOT_NAV_MOVE_SPEED: f32 = 300.0;
 const BOT_NAV_GOAL_TOLERANCE: f32 = 36.0;
-const BOT_NAV_STUCK_TIMEOUT_SECONDS: f64 = 0.85;
+const BOT_NAV_STUCK_TIMEOUT_SECONDS: f64 = 0.45;
 const BOT_NAV_PROGRESS_DISTANCE: f32 = 16.0;
-const BOT_NAV_STUCK_JUMP_ATTEMPTS: u8 = 2;
+const BOT_NAV_STUCK_JUMP_ATTEMPTS: u8 = 1;
 const BOT_NAV_JUMP_TRIGGER_DISTANCE: f32 = 64.0;
 const BOT_NAV_BUTTON_JUMP: u64 = 1 << 1;
 
@@ -206,37 +206,33 @@ impl SpawnAiContext {
             }
         }
 
-        let target = if current_area_id == state.goal_area_id
-            || state.next_area_index >= state.route.len()
-        {
-            state.goal_position
-        } else {
-            let next_area_id = state.route[state.next_area_index];
-            match graph.transition_waypoint(current_area_id, next_area_id) {
-                Some(waypoint) => waypoint,
-                None => {
-                    // A missing transition means this route is no longer
-                    // consistent with the cached graph. Rebuild once.
-                    if !rebuild_bot_route(graph, state, current_area_id) {
-                        state.failed = true;
-                        return action;
-                    }
-                    if state.next_area_index >= state.route.len() {
-                        state.goal_position
-                    } else {
-                        match graph.transition_waypoint(
-                            current_area_id,
-                            state.route[state.next_area_index],
-                        ) {
-                            Some(replanned_waypoint) => replanned_waypoint,
-                            None => {
-                                state.failed = true;
-                                return action;
-                            }
-                        }
-                    }
-                }
+        let Some(target) = graph.route_lookahead_target(
+            player.origin,
+            current_area_id,
+            &state.route,
+            state.next_area_index,
+            state.goal_position,
+        ) else {
+            // A missing portal means the cached route is inconsistent. Rebuild
+            // once from the currently accepted area before failing the goal.
+            if !rebuild_bot_route(graph, state, current_area_id) {
+                state.failed = true;
+                return action;
             }
+            let Some(replanned_target) = graph.route_lookahead_target(
+                player.origin,
+                current_area_id,
+                &state.route,
+                state.next_area_index,
+                state.goal_position,
+            ) else {
+                state.failed = true;
+                return action;
+            };
+            // The route changed; allow the new corridor target to establish
+            // its own progress baseline on this command tick.
+            state.progress_transition = None;
+            replanned_target
         };
 
         let dx = target.x - player.origin.x;
