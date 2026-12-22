@@ -156,11 +156,10 @@ impl SpawnAiContext {
             Some(route_index) => {
                 state.next_area_index = state.next_area_index.max(route_index + 1);
                 if state.last_current_area != Some(current_area_id) {
+                    // The nearest-area result can change during a vertical jump
+                    // arc. Reset jump-hint bookkeeping, but let horizontal
+                    // progress tracking decide whether the bot actually advanced.
                     state.jump_attempted_transition = None;
-                    state.stuck_jump_attempts = 0;
-                    state.last_progress_position = player.origin;
-                    state.last_progress_time = game_time_seconds;
-                    state.has_progress_sample = true;
                 }
                 state.last_current_area = Some(current_area_id);
             }
@@ -169,7 +168,6 @@ impl SpawnAiContext {
                 // This prevents a per-command A* retry loop when it is off-route.
                 if state.last_current_area != Some(current_area_id) {
                     state.last_current_area = Some(current_area_id);
-                    state.stuck_jump_attempts = 0;
                     if !rebuild_bot_route(graph, state, current_area_id) {
                         state.failed = true;
                         return action;
@@ -294,6 +292,7 @@ impl SpawnAiContext {
                         if rebuild_bot_route(graph, state, current_area_id) {
                             state.last_progress_position = player.origin;
                             state.last_progress_time = game_time_seconds;
+                            state.stuck_jump_attempts = 0;
                             return stopped_action(bot.entity_index);
                         }
                     }
@@ -420,7 +419,6 @@ fn rebuild_bot_route(
             state.route = route;
             state.next_area_index = 1;
             state.jump_attempted_transition = None;
-            state.stuck_jump_attempts = 0;
             state.failed = false;
             true
         }
@@ -1137,6 +1135,133 @@ mod tests {
         let alternate = context.action_for_bot(&bot, Some(&airborne), 5.51);
         assert!(alternate.forward_move > 0.0);
         assert!((alternate.view_angles.y - 90.0).abs() < 0.001);
+    }
+
+    fn navigation_vertical_snap_detour_context() -> SpawnAiContext {
+        let areas = [
+            SpawnAiNavAreaSnapshot {
+                struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
+                area_id: 10,
+                flags: 0,
+                first_connection: 0,
+                connection_count: 1,
+                center: abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 },
+                half_width: 32.0,
+                half_depth: 32.0,
+            },
+            SpawnAiNavAreaSnapshot {
+                struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
+                area_id: 20,
+                flags: 0,
+                first_connection: 1,
+                connection_count: 0,
+                center: abi::SpawnAiVec3 { x: 200.0, y: 0.0, z: 0.0 },
+                half_width: 32.0,
+                half_depth: 32.0,
+            },
+            // This overlapping upper area becomes the nearest-area result
+            // during a jump arc, despite no horizontal movement.
+            SpawnAiNavAreaSnapshot {
+                struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
+                area_id: 30,
+                flags: 0,
+                first_connection: 1,
+                connection_count: 2,
+                center: abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 24.0 },
+                half_width: 32.0,
+                half_depth: 32.0,
+            },
+            SpawnAiNavAreaSnapshot {
+                struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
+                area_id: 40,
+                flags: 0,
+                first_connection: 3,
+                connection_count: 1,
+                center: abi::SpawnAiVec3 { x: 100.0, y: 100.0, z: 24.0 },
+                half_width: 32.0,
+                half_depth: 32.0,
+            },
+        ];
+        let connections = [
+            SpawnAiNavConnectionSnapshot {
+                struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+                from_area_id: 10,
+                to_area_id: 20,
+                flags: 0,
+                traversal_cost: 200.0,
+                portal_center: abi::SpawnAiVec3 { x: 100.0, y: 0.0, z: 0.0 },
+            },
+            SpawnAiNavConnectionSnapshot {
+                struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+                from_area_id: 30,
+                to_area_id: 20,
+                flags: 0,
+                traversal_cost: 200.0,
+                portal_center: abi::SpawnAiVec3 { x: 100.0, y: 0.0, z: 24.0 },
+            },
+            SpawnAiNavConnectionSnapshot {
+                struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+                from_area_id: 30,
+                to_area_id: 40,
+                flags: 0,
+                traversal_cost: 200.0,
+                portal_center: abi::SpawnAiVec3 { x: 50.0, y: 50.0, z: 24.0 },
+            },
+            SpawnAiNavConnectionSnapshot {
+                struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+                from_area_id: 40,
+                to_area_id: 20,
+                flags: 0,
+                traversal_cost: 200.0,
+                portal_center: abi::SpawnAiVec3 { x: 150.0, y: 50.0, z: 12.0 },
+            },
+        ];
+        let mut context = SpawnAiContext::new();
+        context.update_navigation(1, &areas, &connections).unwrap();
+        context
+    }
+
+    #[test]
+    fn vertical_area_snap_changes_do_not_reset_stuck_recovery() {
+        let mut context = navigation_vertical_snap_detour_context();
+        let bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        let mut grounded = navigation_test_player(0.0, 77);
+        grounded.flags |= SPAWN_AI_PLAYER_GROUNDED;
+
+        let first = context.action_for_bot(&bot, Some(&grounded), 1.0);
+        assert!(first.forward_move > 0.0);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().route, vec![10, 20]);
+
+        // The airborne position snaps to a different nav area because that
+        // area is vertically closer, but there is no horizontal progress.
+        let mut airborne = grounded;
+        airborne.flags &= !SPAWN_AI_PLAYER_GROUNDED;
+        airborne.origin.z = 24.0;
+        let upper_area = context.action_for_bot(&bot, Some(&airborne), 1.9);
+        assert!(upper_area.forward_move > 0.0);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 0);
+        assert!(context.bot_navigation.get(&2).unwrap().avoided_edges.is_empty());
+
+        // Repeated vertical snaps must preserve the retry counter, eventually
+        // blacklisting the upper-side edge and selecting its alternate route.
+        let first_jump = context.action_for_bot(&bot, Some(&grounded), 2.8);
+        assert_ne!(first_jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 1);
+
+        let second_airborne = context.action_for_bot(&bot, Some(&airborne), 3.7);
+        assert!(second_airborne.forward_move > 0.0);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 1);
+
+        let second_jump = context.action_for_bot(&bot, Some(&grounded), 4.6);
+        assert_ne!(second_jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 2);
+
+        let reroute = context.action_for_bot(&bot, Some(&airborne), 5.5);
+        assert_eq!(reroute.forward_move, 0.0);
+        let state = context.bot_navigation.get(&2).unwrap();
+        assert_eq!(state.avoided_edges, vec![(30, 20)]);
+        assert_eq!(state.route, vec![30, 40, 20]);
+        assert_eq!(state.stuck_jump_attempts, 0);
     }
 
     #[test]
