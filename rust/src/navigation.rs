@@ -1092,6 +1092,47 @@ mod tests {
     }
 
     #[test]
+    fn navigation_v2_builds_inset_portals_and_advances_on_crossing() {
+        let mut start = area(10, 0, 1, 0.0, 0.0, 0);
+        let mut goal = area(20, 1, 0, 100.0, 0.0, 0);
+        start.half_width = 50.0;
+        start.half_depth = 50.0;
+        goal.half_width = 50.0;
+        goal.half_depth = 50.0;
+        let mut edge = connection(10, 20, 100.0);
+        edge.portal_center = SpawnAiVec3 { x: 50.0, y: 0.0, z: 0.0 };
+        let graph = NavGraph::from_snapshot(&[start, goal], &[edge])
+            .expect("valid two-area corridor");
+
+        let corridor = graph.build_route_corridor(&[10, 20])
+            .expect("Navigation V2 corridor");
+        assert_eq!(corridor.area_ids, vec![10, 20]);
+        assert_eq!(corridor.portals.len(), 1);
+
+        // A 100-unit opening receives the same 42-unit total inset as SPawn.
+        // Its safe half-width is therefore 8 units.
+        let mut follower = crate::navigation_v2::PortalFollower::new(corridor);
+        let target = follower.target(
+            SpawnAiVec3 { x: 0.0, y: 30.0, z: 0.0 },
+            SpawnAiVec3 { x: 100.0, y: 0.0, z: 0.0 },
+        );
+        assert!((target.x - 82.0).abs() < 0.01);
+        assert!((target.y - 8.0).abs() < 0.01);
+
+        assert_eq!(
+            follower.advance(SpawnAiVec3 { x: 70.0, y: 0.0, z: 0.0 }, None),
+            0
+        );
+        assert_eq!(follower.current_area_id(), 10);
+        assert_eq!(
+            follower.advance(SpawnAiVec3 { x: 80.0, y: 0.0, z: 0.0 }, None),
+            1
+        );
+        assert!(follower.is_complete());
+        assert_eq!(follower.current_area_id(), 20);
+    }
+
+    #[test]
     fn funnel_turns_at_the_first_safe_corner_in_a_bent_nav_corridor() {
         let start = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
         let end = Vec3 { x: 200.0, y: 100.0, z: 0.0 };
