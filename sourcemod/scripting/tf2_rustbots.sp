@@ -14,7 +14,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.26.0",
+    version = "0.27.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -1058,7 +1058,7 @@ void DrawPathBeam(const float start[3], const float end[3], const int color[4])
 #define TF2RB_LOCAL_AVOIDANCE_DIRECT_CLEAR 0.92
 #define TF2RB_LOCAL_AVOIDANCE_STEP_HEIGHT 18.0
 #define TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE 0.75
-#define TF2RB_LOCAL_AVOIDANCE_OFFSET_TURN_RATE 540.0
+#define TF2RB_LOCAL_AVOIDANCE_OFFSET_TURN_RATE 300.0
 
 void ResetLocalSteering(int client)
 {
@@ -1145,7 +1145,7 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
         return;
     }
 
-    float offsets[12] = {5.0, -5.0, 10.0, -10.0, 20.0, -20.0, 30.0, -30.0, 45.0, -45.0, 60.0, -60.0};
+    float offsets[12] = {4.0, -4.0, 8.0, -8.0, 12.0, -12.0, 18.0, -18.0, 24.0, -24.0, 30.0, -30.0};
     float bestOffset = 0.0;
     float bestScore = -999999.0;
     bool foundClearHeading = false;
@@ -1163,11 +1163,14 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
 
         // Clearance is the primary objective; among similarly clear paths,
         // prefer the smallest deviation from the navmesh heading.
-        float score = fraction * 100.0 - FloatAbs(candidateOffset) * 0.20;
+        // Prefer the smallest correction that clears the hull. This
+        // prevents a slightly cleaner far-side trace from pulling the bot
+        // into a large, unnecessary arc around an otherwise passable corner.
+        float score = fraction * 100.0 - FloatAbs(candidateOffset) * 0.45;
         if (g_LocalSteeringState[client] == 1
-            && FloatAbs(candidateOffset - g_LocalSteeringTargetYawOffset[client]) <= 15.1)
+            && FloatAbs(candidateOffset - g_LocalSteeringTargetYawOffset[client]) <= 8.1)
         {
-            score += 2.0;
+            score += 1.5;
         }
 
         if (!foundClearHeading || score > bestScore)
