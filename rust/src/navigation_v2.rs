@@ -113,6 +113,14 @@ impl RoutePortal {
 
     fn lane_fraction(&self, position: SpawnAiVec3, lane_preference: f32) -> f32 {
         let current_fraction = self.closest_fraction(position);
+        let preferred = lane_preference.clamp(0.25, 0.75);
+
+        // A neutral preference keeps the nearest safe point unchanged. Only
+        // non-neutral per-bot preferences bias the target toward a shared lane.
+        if (preferred - 0.5).abs() <= 0.001 {
+            return current_fraction;
+        }
+
         let dx = self.right.x - self.left.x;
         let dy = self.right.y - self.left.y;
         let opening_width = (dx * dx + dy * dy).sqrt();
@@ -121,7 +129,6 @@ impl RoutePortal {
         // Narrow openings stay centred; spare width allows a stable individual
         // lane preference to shift the approach target.
         let lane_strength = ((opening_width - 48.0) / 128.0).clamp(0.0, 0.55);
-        let preferred = lane_preference.clamp(0.25, 0.75);
         current_fraction + (preferred - current_fraction) * lane_strength
     }
 
