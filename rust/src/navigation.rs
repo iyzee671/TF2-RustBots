@@ -479,7 +479,14 @@ impl NavGraph {
 
             let edge = from_node.edges.iter()
                 .find(|edge| self.nodes[edge.to].id == to_area_id)?;
-            let (left, right) = self.portal_sides(from_index, edge)?;
+            let jump_required = self.transition_requires_jump(from_area_id, to_area_id);
+            let (left, right) = if jump_required {
+                // Keep jump portals as points; using the full overlapping
+                // footprints could funnel a bot through a neighbouring floor.
+                (edge.portal_center, edge.portal_center)
+            } else {
+                self.portal_sides(from_index, edge)?
+            };
             portals.push((left, right));
             corridor_end = crate::abi::SpawnAiVec3 {
                 x: to_node.center.x,
@@ -491,9 +498,7 @@ impl NavGraph {
             // Do not smooth past a transition which requires a jump. The
             // immediate portal remains the target so the existing jump pulse
             // logic can trigger at its proper distance.
-            if edge.flags & NAV_CONNECTION_JUMP_UP != 0
-                || (from_node.flags | to_node.flags) & NAV_AREA_JUMP != 0
-            {
+            if jump_required {
                 break;
             }
 
