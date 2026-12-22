@@ -53,6 +53,7 @@ The repository includes:
 - Rust-owned per-bot route state and portal-based movement actions;
 - grounded single-jump actions for navmesh transitions marked as jump-required;
 - height-aware corridor funneling across up to eight navmesh portals, route-area hysteresis for overlapping floors, and slower cornering;
+- extraction of TF2 `NAV_MESH_OBSTACLE_TOP` (shown as `OBSTACLE`) and routing that avoids obstacle-top areas as intermediate waypoints;
 - waypoint-progress stuck detection with one quick grounded jump attempt, bidirectional blocked-portal avoidance, and A* detour fallback;
 - Rust selection of random, graph-reachable nav-area centres for automatic bot wandering;
 - opt-in SourceMod `sm_rustbots_wander` ConVar with arrival and long-stall retargeting;
@@ -98,6 +99,12 @@ The SourcePawn timer checks destinations once per second. A bot receives a new d
 Version 0.13.0 builds short portal corridors from the overlapping XY footprints of adjacent nav areas and applies a 2D funnel to select the first safe steering corner. The portal endpoints are inset by 18 units to keep the steering line away from brush edges. Lookahead covers at most eight portals and is stopped at jump-required transitions or when the route rises more than 48 units above its starting area. Vertically aligned portals remain point targets, so overlapping stacked areas cannot make the bot steer sideways. Sharp yaw changes reduce forward movement to 73% or 50% of the normal command, depending on turn angle.
 
 The area selector now keeps its current route anchor while it remains within 72 units of that nav area's footprint. It advances to a later route area only when that surface is measurably closer, and ignores nearby off-route areas while still inside the current footprint. This is intended to keep a staircase route from snapping to a large floor polygon underneath it. Rust tests cover a bent corridor, stacked-floor lookahead limits, a lower floor overlapping a stair area, vertical-only portals and turn-speed scaling. These are geometry-level tests; live Harvest verification is pending for the stair brush, the curved clip-brush boundary outside spawn rooms, and the terrace corner.
+
+### Stage 4I — TF2 obstacle-top area semantics
+
+Version 0.14.0 preserves the TF2 `NAV_MESH_OBSTACLE_TOP` area attribute (displayed as `OBSTACLE` by the nav editor) in the existing nav-area flags field. This attribute identifies a climb point on top of an obstacle; it is not equivalent to a normal walking surface or a generic instruction to jump.
+
+Because the current movement controller does not implement reliable obstacle climbing, A* treats obstacle-top areas as non-traversable intermediate nodes. They remain valid when the bot is already standing on one or when an administrator explicitly chooses one as the destination, but ordinary routes will go around them when a bypass exists. Automatic wandering neither selects obstacle-top areas as goals nor routes through them. Transitions touching an obstacle-top area do not emit speculative jump actions, and the corridor funnel stops at that portal instead of smoothing through the obstacle. The C ABI struct layout and ABI version remain unchanged. Rust regression tests cover bypass selection, endpoint exceptions and jump suppression; live Harvest validation around the terrace handle is still required.
 
 ## SourceMod extension API compatibility
 
@@ -202,6 +209,7 @@ The `path` command is diagnostic only. To move a bot manually, assign a destinat
 | Random reachable navmesh goal selection | Implemented in Rust/C++ with Rust tests and linked ABI smoke coverage |
 | Automatic random navmesh wandering | Implemented in SourcePawn as opt-in `sm_rustbots_wander`; local plugin compilation and live TF2 verification pending |
 | Curved-corridor steering and stair route stability | Implemented in 0.13.0; funnel, stacked-floor, stair-anchor and vertical-portal regression tests pass on Windows and Linux CI; live Harvest verification pending |
+| TF2 OBSTACLE / obstacle-top area handling | Implemented in 0.14.0; Rust regression tests added; Windows and Linux CI plus live Harvest validation pending |
 | Physical obstacle avoidance / trace-based steering | Not implemented; current recovery reroutes over alternate navmesh connections only |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
