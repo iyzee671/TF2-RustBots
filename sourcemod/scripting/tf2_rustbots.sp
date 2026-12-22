@@ -409,7 +409,7 @@ public Action Command_FindPath(int client, int args)
             }
 
             ReplyToCommand(client,
-                "[TF2-RustBots]   edge %d -> %d: deltaZ=%+.1f (%s, flags=%d)",
+                "[TF2-RustBots]   edge %d -> %d: deltaZ=%.1f (%s, flags=%d)",
                 pathAreaIds[index],
                 pathAreaIds[index + 1],
                 heightChange,
