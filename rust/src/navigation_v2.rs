@@ -124,6 +124,9 @@ impl RoutePortal {
         let dx = self.right.x - self.left.x;
         let dy = self.right.y - self.left.y;
         let opening_width = (dx * dx + dy * dy).sqrt();
+        if opening_width <= VECTOR_EPSILON {
+            return current_fraction;
+        }
 
         // Portal endpoints have already been inset for player-hull clearance.
         // Narrow openings stay centred. On wide openings, keep lane variation
@@ -1303,5 +1306,10 @@ mod tests {
         let narrow_right = target_for_lane(20.0, 0.75);
         assert!((narrow_left.y - narrow_right.y).abs() < 0.001);
         assert!(narrow_left.y.abs() < 0.001);
+
+        let degenerate_left = target_for_lane(0.0, 0.25);
+        let degenerate_right = target_for_lane(0.0, 0.75);
+        assert!(degenerate_left.x.is_finite() && degenerate_left.y.is_finite());
+        assert!(degenerate_right.x.is_finite() && degenerate_right.y.is_finite());
     }
 }
