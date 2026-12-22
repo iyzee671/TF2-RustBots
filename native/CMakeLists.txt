@@ -100,6 +100,7 @@ if (CARGO_EXECUTABLE)
         list(APPEND SOURCEMOD_REQUIRED_FILES
             "${HL2SDK_TF2}/public/game/server/iplayerinfo.h"
             "${HL2SDK_TF2}/public/mathlib/vector.h"
+            "${HL2SDK_TF2}/game/server/nav_area.h"
         )
 
         foreach(REQUIRED_FILE IN LISTS SOURCEMOD_REQUIRED_FILES)
@@ -132,6 +133,8 @@ if (CARGO_EXECUTABLE)
             "${SOURCEMOD_SDK}/public/amtl"
             "${SOURCEMOD_SDK}/public/amtl/amtl"
             "${HL2SDK_TF2}/public"
+            "${HL2SDK_TF2}/game/server"
+            "${HL2SDK_TF2}/game/shared"
         )
         target_compile_features(tf2_rustbots_extension PRIVATE cxx_std_17)
         target_compile_definitions(tf2_rustbots_extension PRIVATE
