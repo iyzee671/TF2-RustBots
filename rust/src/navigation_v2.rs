@@ -211,6 +211,25 @@ impl PortalFollower {
         advanced
     }
 
+    /// The directed edge represented by the active portal.
+    pub(crate) fn active_transition(&self) -> Option<(u32, u32)> {
+        self.active_portal()
+            .map(|portal| (portal.from_area_id, portal.to_area_id))
+    }
+
+    /// Three-dimensional distance to the current portal's approach target.
+    /// The target is projected onto the closest point of the safe opening,
+    /// so lateral movement toward a usable part of a doorway counts as
+    /// progress instead of measuring against a fixed midpoint.
+    pub(crate) fn distance_to_target(&self, position: SpawnAiVec3) -> Option<f32> {
+        let target = self.active_portal()?.steering_target(position);
+        let dx = target.x - position.x;
+        let dy = target.y - position.y;
+        let dz = target.z - position.z;
+        let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+        distance.is_finite().then_some(distance)
+    }
+
     pub(crate) fn current_area_id(&self) -> u32 {
         self.corridor.area_ids[self.next_portal]
     }
@@ -221,6 +240,238 @@ impl PortalFollower {
 
     pub(crate) fn is_complete(&self) -> bool {
         self.next_portal >= self.corridor.portals.len()
+    }
+}
+
+/// How much progress the active portal has made during the current
+/// observation window. One failed window is treated as a stall; two
+/// consecutive failed windows are required before recovery may run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProgressStatus {
+    Tracking,
+    Progressed,
+    Waiting,
+    Stalled,
+    Stuck,
+}
+
+const PROGRESS_SAMPLE_INTERVAL_SECONDS: f64 = 0.9;
+const MIN_PROGRESS_DISTANCE: f32 = 16.0;
+const REQUIRED_STALLED_WINDOWS: u8 = 2;
+
+/// Tracks distance-to-portal progress independently from route geometry.
+///
+/// The caller supplies game time and the distance to the active portal target.
+/// Progress is only recorded when that distance improves by at least 16 units;
+/// nearby shuffling or lateral jitter therefore cannot keep resetting the
+/// stuck timer. A new directed transition always starts a fresh baseline.
+#[derive(Default)]
+pub(crate) struct ProgressTracker {
+    transition: Option<(u32, u32)>,
+    best_remaining_distance: f32,
+    next_check_time: f64,
+    last_observed_time: f64,
+    failed_windows: u8,
+    initialized: bool,
+}
+
+impl ProgressTracker {
+    fn begin_window(
+        &mut self,
+        now: f64,
+        transition: (u32, u32),
+        remaining_distance: f32,
+    ) {
+        self.transition = Some(transition);
+        self.best_remaining_distance = remaining_distance;
+        self.next_check_time = now + PROGRESS_SAMPLE_INTERVAL_SECONDS;
+        self.last_observed_time = now;
+        self.failed_windows = 0;
+        self.initialized = true;
+    }
+
+    /// Feed one observation for the active directed portal.
+    ///
+    /// Invalid samples are ignored. A backwards time jump (for example after
+    /// a map pause/reset) starts a new baseline instead of instantly declaring
+    /// the bot stuck.
+    pub(crate) fn observe(
+        &mut self,
+        now: f64,
+        transition: (u32, u32),
+        remaining_distance: f32,
+    ) -> ProgressStatus {
+        if !now.is_finite()
+            || !remaining_distance.is_finite()
+            || remaining_distance < 0.0
+        {
+            return ProgressStatus::Waiting;
+        }
+
+        if !self.initialized
+            || self.transition != Some(transition)
+            || now < self.last_observed_time
+        {
+            self.begin_window(now, transition, remaining_distance);
+            return ProgressStatus::Tracking;
+        }
+
+        self.last_observed_time = now;
+
+        if remaining_distance + MIN_PROGRESS_DISTANCE
+            <= self.best_remaining_distance
+        {
+            self.begin_window(now, transition, remaining_distance);
+            return ProgressStatus::Progressed;
+        }
+
+        if now < self.next_check_time {
+            return ProgressStatus::Waiting;
+        }
+
+        // Account for skipped observations without performing an unbounded
+        // loop if the server clock jumps a long way between updates.
+        let overdue = now - self.next_check_time;
+        let additional_windows = (overdue / PROGRESS_SAMPLE_INTERVAL_SECONDS)
+            .floor()
+            .min(REQUIRED_STALLED_WINDOWS as f64) as u8;
+        let windows_due = 1u8.saturating_add(additional_windows);
+        self.failed_windows = self
+            .failed_windows
+            .saturating_add(windows_due)
+            .min(REQUIRED_STALLED_WINDOWS);
+        self.next_check_time = now + PROGRESS_SAMPLE_INTERVAL_SECONDS;
+
+        if self.failed_windows >= REQUIRED_STALLED_WINDOWS {
+            ProgressStatus::Stuck
+        } else {
+            ProgressStatus::Stalled
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Recovery requests are decisions for the future runtime adapter. This
+/// module does not issue engine commands or perform a path search itself.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum RecoveryDirective {
+    None,
+    WaitForGrounded,
+    TryJump,
+    ReplanWithTemporaryAvoidance {
+        transition: (u32, u32),
+        expires_at: f64,
+    },
+    WaitForTemporaryAvoidance {
+        transition: (u32, u32),
+        expires_at: f64,
+    },
+    RetryOriginalRoute {
+        transition: (u32, u32),
+    },
+}
+
+const TEMPORARY_AVOIDANCE_SECONDS: f64 = 8.0;
+
+/// A bounded recovery cycle for one directed portal.
+///
+/// The policy mirrors the useful legacy behaviour: give a grounded bot one
+/// jump opportunity, then request an alternate route. Unlike the old runtime
+/// implementation, an avoided portal receives an eight-second lease rather
+/// than a permanent blacklist entry. If no alternate path works, the original
+/// route becomes eligible again when the lease expires.
+#[derive(Default)]
+pub(crate) struct RecoveryController {
+    transition: Option<(u32, u32)>,
+    last_observed_time: Option<f64>,
+    jump_attempted: bool,
+    temporary_avoidance_until: Option<f64>,
+}
+
+impl RecoveryController {
+    pub(crate) fn recover(
+        &mut self,
+        now: f64,
+        transition: (u32, u32),
+        can_jump: bool,
+        grounded: bool,
+        is_drop_down: bool,
+    ) -> RecoveryDirective {
+        if !now.is_finite() {
+            return RecoveryDirective::None;
+        }
+
+        let clock_went_backwards = self
+            .last_observed_time
+            .map(|last| now < last)
+            .unwrap_or(false);
+        if self.transition != Some(transition) || clock_went_backwards {
+            *self = Self {
+                transition: Some(transition),
+                last_observed_time: Some(now),
+                ..Self::default()
+            };
+        } else {
+            self.last_observed_time = Some(now);
+        }
+
+        if let Some(expires_at) = self.temporary_avoidance_until {
+            if now < expires_at {
+                return RecoveryDirective::WaitForTemporaryAvoidance {
+                    transition,
+                    expires_at,
+                };
+            }
+
+            // The alternate-route lease expired. Allow the original edge to
+            // be considered again instead of leaving a permanent failure.
+            self.temporary_avoidance_until = None;
+            return RecoveryDirective::RetryOriginalRoute { transition };
+        }
+
+        if can_jump && !is_drop_down && !self.jump_attempted {
+            if !grounded {
+                return RecoveryDirective::WaitForGrounded;
+            }
+
+            self.jump_attempted = true;
+            return RecoveryDirective::TryJump;
+        }
+
+        let expires_at = now + TEMPORARY_AVOIDANCE_SECONDS;
+        if !expires_at.is_finite() {
+            return RecoveryDirective::None;
+        }
+        self.temporary_avoidance_until = Some(expires_at);
+        RecoveryDirective::ReplanWithTemporaryAvoidance {
+            transition,
+            expires_at,
+        }
+    }
+
+    /// Returns the active temporary edge lease, if it has not expired.
+    /// The caller can use this to filter or penalize the edge during A*.
+    pub(crate) fn temporarily_avoided_transition(
+        &self,
+        now: f64,
+    ) -> Option<(u32, u32)> {
+        if !now.is_finite() {
+            return None;
+        }
+
+        match (self.transition, self.temporary_avoidance_until) {
+            (Some(transition), Some(expires_at)) if now < expires_at => {
+                Some(transition)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -331,6 +582,205 @@ mod tests {
         assert_eq!(follower.advance(vec3(0.0, 0.0, 96.0), None), 0);
         assert_eq!(follower.advance(vec3(0.0, 0.0, 96.0), Some(20)), 1);
         assert!(follower.is_complete());
+    }
+
+    #[test]
+    fn portal_follower_exposes_active_transition_and_target_distance() {
+        let corridor = RouteCorridor::new(
+            vec![10, 20],
+            vec![portal(
+                10,
+                20,
+                vec3(100.0, 0.0, 0.0),
+                vec3(100.0, -30.0, 0.0),
+                vec3(100.0, 30.0, 0.0),
+            )],
+        )
+        .expect("valid corridor");
+        let follower = PortalFollower::new(corridor);
+
+        assert_eq!(follower.active_transition(), Some((10, 20)));
+        let distance = follower
+            .distance_to_target(vec3(40.0, 24.0, 0.0))
+            .expect("active portal target");
+        assert!((distance - 92.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn progress_tracker_requires_two_failed_windows_before_stuck() {
+        let mut tracker = ProgressTracker::default();
+        let transition = (10, 20);
+
+        assert_eq!(
+            tracker.observe(0.0, transition, 100.0),
+            ProgressStatus::Tracking
+        );
+        assert_eq!(
+            tracker.observe(0.89, transition, 98.0),
+            ProgressStatus::Waiting
+        );
+        assert_eq!(
+            tracker.observe(0.90, transition, 98.0),
+            ProgressStatus::Stalled
+        );
+        assert_eq!(
+            tracker.observe(1.79, transition, 97.0),
+            ProgressStatus::Waiting
+        );
+        assert_eq!(
+            tracker.observe(1.80, transition, 97.0),
+            ProgressStatus::Stuck
+        );
+    }
+
+    #[test]
+    fn progress_tracker_ignores_small_shuffling_and_resets_on_real_progress() {
+        let mut tracker = ProgressTracker::default();
+        let transition = (10, 20);
+
+        tracker.observe(0.0, transition, 100.0);
+        tracker.observe(0.90, transition, 99.0);
+        assert_eq!(
+            tracker.observe(1.80, transition, 84.0),
+            ProgressStatus::Progressed
+        );
+        assert_eq!(
+            tracker.observe(2.69, transition, 83.0),
+            ProgressStatus::Waiting
+        );
+        assert_eq!(
+            tracker.observe(2.70, transition, 83.0),
+            ProgressStatus::Stalled
+        );
+    }
+
+    #[test]
+    fn progress_tracker_starts_a_fresh_baseline_for_each_portal() {
+        let mut tracker = ProgressTracker::default();
+
+        tracker.observe(0.0, (10, 20), 100.0);
+        assert_eq!(
+            tracker.observe(2.0, (20, 30), 180.0),
+            ProgressStatus::Tracking
+        );
+        assert_eq!(
+            tracker.observe(2.89, (20, 30), 179.0),
+            ProgressStatus::Waiting
+        );
+    }
+
+    #[test]
+    fn progress_tracker_recovers_cleanly_from_clock_rewind_and_invalid_samples() {
+        let mut tracker = ProgressTracker::default();
+        let transition = (10, 20);
+
+        tracker.observe(10.0, transition, 100.0);
+        assert_eq!(
+            tracker.observe(11.0, transition, f32::NAN),
+            ProgressStatus::Waiting
+        );
+        assert_eq!(
+            tracker.observe(1.0, transition, 90.0),
+            ProgressStatus::Tracking
+        );
+        assert_eq!(
+            tracker.observe(1.89, transition, 90.0),
+            ProgressStatus::Waiting
+        );
+    }
+
+    #[test]
+    fn recovery_waits_for_ground_before_its_single_jump_attempt() {
+        let mut recovery = RecoveryController::default();
+        let transition = (10, 20);
+
+        assert_eq!(
+            recovery.recover(0.0, transition, true, false, false),
+            RecoveryDirective::WaitForGrounded
+        );
+        assert_eq!(
+            recovery.recover(0.1, transition, true, true, false),
+            RecoveryDirective::TryJump
+        );
+        assert_eq!(
+            recovery.recover(0.2, transition, true, true, false),
+            RecoveryDirective::ReplanWithTemporaryAvoidance {
+                transition,
+                expires_at: 8.2,
+            }
+        );
+    }
+
+    #[test]
+    fn recovery_skips_jump_for_drop_down_transitions() {
+        let mut recovery = RecoveryController::default();
+        let transition = (20, 10);
+
+        assert_eq!(
+            recovery.recover(2.0, transition, true, true, true),
+            RecoveryDirective::ReplanWithTemporaryAvoidance {
+                transition,
+                expires_at: 10.0,
+            }
+        );
+    }
+
+    #[test]
+    fn temporary_portal_avoidance_expires_and_allows_original_route_retry() {
+        let mut recovery = RecoveryController::default();
+        let transition = (10, 20);
+
+        assert_eq!(
+            recovery.recover(0.0, transition, false, true, false),
+            RecoveryDirective::ReplanWithTemporaryAvoidance {
+                transition,
+                expires_at: 8.0,
+            }
+        );
+        assert_eq!(
+            recovery.temporarily_avoided_transition(7.99),
+            Some(transition)
+        );
+        assert_eq!(recovery.temporarily_avoided_transition(8.0), None);
+        assert_eq!(
+            recovery.recover(8.0, transition, false, true, false),
+            RecoveryDirective::RetryOriginalRoute { transition }
+        );
+        assert_eq!(
+            recovery.recover(8.1, transition, false, true, false),
+            RecoveryDirective::ReplanWithTemporaryAvoidance {
+                transition,
+                expires_at: 16.1,
+            }
+        );
+    }
+
+    #[test]
+    fn recovery_resets_jump_and_avoidance_state_when_portal_changes() {
+        let mut recovery = RecoveryController::default();
+
+        assert_eq!(
+            recovery.recover(0.0, (10, 20), true, true, false),
+            RecoveryDirective::TryJump
+        );
+        assert_eq!(
+            recovery.recover(1.0, (20, 30), true, true, false),
+            RecoveryDirective::TryJump
+        );
+    }
+
+    #[test]
+    fn recovery_ignores_invalid_time_without_latching_a_failure() {
+        let mut recovery = RecoveryController::default();
+
+        assert_eq!(
+            recovery.recover(f64::NAN, (10, 20), true, true, false),
+            RecoveryDirective::None
+        );
+        assert_eq!(
+            recovery.recover(0.0, (10, 20), true, true, false),
+            RecoveryDirective::TryJump
+        );
     }
 
     #[test]
