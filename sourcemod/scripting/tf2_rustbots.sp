@@ -775,6 +775,19 @@ public Action OnPlayerRunCmd(
     return Plugin_Continue;
 }
 
+float ClampCombatValue(float value, float minimum, float maximum)
+{
+    if (value < minimum)
+    {
+        return minimum;
+    }
+    if (value > maximum)
+    {
+        return maximum;
+    }
+    return value;
+}
+
 bool IsValidCombatTarget(int client, int target)
 {
     if (target <= 0
@@ -874,7 +887,7 @@ void RecenterCombatPitch(int client, float commandAngles[3])
     if (g_CombatLastUpdateTime[client] > 0.0)
     {
         deltaTime = now - g_CombatLastUpdateTime[client];
-        deltaTime = FloatMax(0.001, FloatMin(0.05, deltaTime));
+        deltaTime = ClampCombatValue(deltaTime, 0.001, 0.05);
     }
     g_CombatLastUpdateTime[client] = now;
 
@@ -976,13 +989,13 @@ void ApplyBasicCombat(int client, int &buttons, float commandAngles[3])
 
     float targetYaw = ArcTangent2(dy, dx) * 57.2957795;
     float targetPitch = -ArcTangent2(dz, horizontalDistance) * 57.2957795;
-    targetPitch = FloatMax(-89.0, FloatMin(89.0, targetPitch));
+    targetPitch = ClampCombatValue(targetPitch, -89.0, 89.0);
 
     float deltaTime = 1.0 / 66.0;
     if (g_CombatLastUpdateTime[client] > 0.0)
     {
         deltaTime = now - g_CombatLastUpdateTime[client];
-        deltaTime = FloatMax(0.001, FloatMin(0.05, deltaTime));
+        deltaTime = ClampCombatValue(deltaTime, 0.001, 0.05);
     }
     g_CombatLastUpdateTime[client] = now;
 
@@ -995,13 +1008,13 @@ void ApplyBasicCombat(int client, int &buttons, float commandAngles[3])
 
     float yawDifference = NormalizeLocalYaw(targetYaw - g_CombatAimYaw[client]);
     float maximumYawStep = TF2RB_COMBAT_YAW_RATE * deltaTime;
-    yawDifference = FloatMax(-maximumYawStep, FloatMin(maximumYawStep, yawDifference));
+    yawDifference = ClampCombatValue(yawDifference, -maximumYawStep, maximumYawStep);
     g_CombatAimYaw[client] = NormalizeLocalYaw(
         g_CombatAimYaw[client] + yawDifference);
 
     float pitchDifference = targetPitch - g_CombatAimPitch[client];
     float maximumPitchStep = TF2RB_COMBAT_PITCH_RATE * deltaTime;
-    pitchDifference = FloatMax(-maximumPitchStep, FloatMin(maximumPitchStep, pitchDifference));
+    pitchDifference = ClampCombatValue(pitchDifference, -maximumPitchStep, maximumPitchStep);
     g_CombatAimPitch[client] += pitchDifference;
 
     commandAngles[1] = g_CombatAimYaw[client];
