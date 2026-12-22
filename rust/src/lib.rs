@@ -1069,6 +1069,25 @@ mod tests {
         }
     }
 
+    fn navigation_test_area(
+        area_id: u32,
+        first_connection: u32,
+        connection_count: u32,
+        x: f32,
+        y: f32,
+    ) -> SpawnAiNavAreaSnapshot {
+        SpawnAiNavAreaSnapshot {
+            struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
+            area_id,
+            flags: 0,
+            first_connection,
+            connection_count,
+            center: abi::SpawnAiVec3 { x, y, z: 0.0 },
+            half_width: 32.0,
+            half_depth: 32.0,
+        }
+    }
+
     fn navigation_test_bot(goal_kind: u32) -> SpawnAiBotInput {
         SpawnAiBotInput {
             struct_size: size_of::<SpawnAiBotInput>() as u32,
@@ -1287,7 +1306,8 @@ mod tests {
 
         let mut bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
         bot.goal_position = abi::SpawnAiVec3 { x: 128.0, y: 0.0, z: 32.0 };
-        let mut on_stairs = navigation_test_player(16.0, 77);
+        let mut on_stairs = navigation_test_player(0.0, 77);
+        on_stairs.origin.z = 16.0;
         on_stairs.flags |= SPAWN_AI_PLAYER_GROUNDED;
 
         let first = context.action_for_bot(&bot, Some(&on_stairs), 1.0);
