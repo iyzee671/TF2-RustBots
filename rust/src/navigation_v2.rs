@@ -452,6 +452,16 @@ impl RecoveryController {
         }
     }
 
+    /// Clear jump/avoidance state after the progress tracker reports renewed
+    /// movement on this same portal. A recovered bot should not keep paying
+    /// for an old avoidance decision.
+    pub(crate) fn notify_progress(&mut self, transition: (u32, u32)) {
+        if self.transition == Some(transition) {
+            self.jump_attempted = false;
+            self.temporary_avoidance_until = None;
+        }
+    }
+
     /// Returns the active temporary edge lease, if it has not expired.
     /// The caller can use this to filter or penalize the edge during A*.
     pub(crate) fn temporarily_avoided_transition(
@@ -752,6 +762,25 @@ mod tests {
                 transition,
                 expires_at: 16.1,
             }
+        );
+    }
+
+    #[test]
+    fn renewed_progress_clears_temporary_avoidance_and_rearms_recovery() {
+        let mut recovery = RecoveryController::default();
+        let transition = (10, 20);
+
+        recovery.recover(0.0, transition, false, true, false);
+        assert_eq!(
+            recovery.temporarily_avoided_transition(1.0),
+            Some(transition)
+        );
+
+        recovery.notify_progress(transition);
+        assert_eq!(recovery.temporarily_avoided_transition(1.0), None);
+        assert_eq!(
+            recovery.recover(1.1, transition, true, true, false),
+            RecoveryDirective::TryJump
         );
     }
 
