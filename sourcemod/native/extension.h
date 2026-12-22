@@ -64,6 +64,7 @@ public:
         bool isGrounded,
         uint64_t serverTick,
         double gameTimeSeconds,
+        bool useNavigationV2,
         SpawnAiAction *actionOut) noexcept;
 
 private:
