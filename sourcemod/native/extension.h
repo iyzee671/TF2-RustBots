@@ -43,6 +43,14 @@ public:
         uint32_t *startAreaId,
         uint32_t *goalAreaId) noexcept;
 
+    SpawnAiStatus SetRandomBotGoal(
+        int client,
+        float minDistance,
+        float maxDistance,
+        uint64_t randomSeed,
+        double gameTimeSeconds,
+        SpawnAiVec3 *goalPosition) noexcept;
+
     SpawnAiStatus ProcessBotCommand(
         int client,
         int classId,
