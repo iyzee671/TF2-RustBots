@@ -1087,10 +1087,10 @@ mod tests {
             area(40, 4, 0, 200.0, 0.0, 0),
         ];
         let connections = [
-            connection(10, 20, 1.0),
-            connection(10, 30, 1.5),
-            connection(20, 40, 1.0),
-            connection(30, 40, 1.5),
+            connection(10, 20, 100.0),
+            connection(10, 30, 100.0),
+            connection(20, 40, 100.0),
+            connection(30, 40, 223.6068),
         ];
         let graph = NavGraph::from_snapshot(&areas, &connections)
             .expect("valid avoid-area graph");
