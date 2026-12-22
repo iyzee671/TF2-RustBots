@@ -51,6 +51,11 @@ const BOT_NAV_PROGRESS_DISTANCE: f32 = 16.0;
 const BOT_NAV_STUCK_JUMP_ATTEMPTS: u8 = 1;
 const BOT_NAV_JUMP_TRIGGER_DISTANCE: f32 = 64.0;
 const BOT_NAV_BUTTON_JUMP: u64 = 1 << 1;
+const BOT_NAV_V2_MAX_YAW_RATE: f32 = 540.0;
+const BOT_NAV_V2_TARGET_RESPONSE_SECONDS: f32 = 0.10;
+const BOT_NAV_V2_YAW_RESPONSE_SECONDS: f32 = 0.08;
+const BOT_NAV_V2_SPEED_ACCEL_RESPONSE_SECONDS: f32 = 0.16;
+const BOT_NAV_V2_SPEED_BRAKE_RESPONSE_SECONDS: f32 = 0.06;
 
 #[derive(Default)]
 struct BotNavigationState {
@@ -88,6 +93,10 @@ struct BotNavigationV2State {
     jump_attempted_transition: Option<(u32, u32)>,
     last_transition: Option<(u32, u32)>,
     reached: bool,
+    smoothed_target: Option<abi::SpawnAiVec3>,
+    smoothed_yaw: Option<f32>,
+    smoothed_speed_scale: Option<f32>,
+    last_steering_time: Option<f64>,
 }
 
 /// Opaque per-server AI context. Engine pointers and SourceMod handles must
@@ -563,12 +572,14 @@ fn build_v2_follower(
     start_area_id: u32,
     goal_area_id: u32,
     avoided_edges: &[(u32, u32)],
+    user_id: u32,
 ) -> Option<PortalFollower> {
-    let path = match graph.find_path_avoiding_edges(
+    let path = match graph.find_path_avoiding_edges_with_preference(
         start_area_id,
         goal_area_id,
         BOT_NAV_MAX_EXPANSIONS,
         avoided_edges,
+        route_preference_for_user(user_id),
     ) {
         PathSearchResult::Found(route) if !route.is_empty() => route,
         PathSearchResult::Found(_)
@@ -578,7 +589,10 @@ fn build_v2_follower(
 
     graph
         .build_route_corridor(&path)
-        .map(PortalFollower::new)
+        .map(|corridor| {
+            PortalFollower::new(corridor)
+                .with_lane_preference(lane_preference_for_user(user_id))
+        })
 }
 
 fn action_for_bot_v2(
@@ -634,6 +648,7 @@ fn action_for_bot_v2(
             nearest_area_id,
             state.goal_area_id,
             &[],
+            bot.user_id,
         ) else {
             state.next_route_retry_time = game_time_seconds + 1.0;
             action.navigation_debug_reason = SPAWN_AI_DEBUG_INITIAL_ROUTE_FAILED;
@@ -677,6 +692,7 @@ fn action_for_bot_v2(
             nearest_area_id,
             state.goal_area_id,
             &[],
+            bot.user_id,
         ) {
             state.follower = Some(follower);
             state.progress.reset();
@@ -692,21 +708,58 @@ fn action_for_bot_v2(
         }
     }
 
-    let follower = state.follower.as_ref().expect("follower initialized");
-    let is_final_target = follower.is_complete();
-    let target = if is_final_target {
-        graph
-            .route_lookahead_target(
-                player.origin,
-                follower.current_area_id(),
-                follower.route_area_ids(),
-                follower.route_area_ids().len(),
-                state.goal_position,
-            )
-            .unwrap_or(state.goal_position)
-    } else {
-        follower.target(player.origin, state.goal_position)
+    let (is_final_target, raw_target) = {
+        let follower = state.follower.as_ref().expect("follower initialized");
+        let is_final_target = follower.is_complete();
+        let target = if is_final_target {
+            graph
+                .route_lookahead_target(
+                    player.origin,
+                    follower.current_area_id(),
+                    follower.route_area_ids(),
+                    follower.route_area_ids().len(),
+                    state.goal_position,
+                )
+                .unwrap_or(state.goal_position)
+        } else {
+            follower.target(player.origin, state.goal_position)
+        };
+        (is_final_target, target)
     };
+
+    // Arrival is measured against the projected goal, not a smoothed point
+    // that may still be catching up with the final waypoint.
+    let goal_dx = raw_target.x - player.origin.x;
+    let goal_dy = raw_target.y - player.origin.y;
+    let goal_dz = raw_target.z - player.origin.z;
+    let goal_horizontal_distance = (goal_dx * goal_dx + goal_dy * goal_dy).sqrt();
+
+    if is_final_target
+        && goal_horizontal_distance <= BOT_NAV_GOAL_TOLERANCE
+        && goal_dz.abs() <= 64.0
+    {
+        state.reached = true;
+        state.smoothed_target = None;
+        action.navigation_debug_reason = SPAWN_AI_DEBUG_GOAL_REACHED;
+        return action;
+    }
+
+    if state.reached {
+        if goal_horizontal_distance <= BOT_NAV_GOAL_TOLERANCE * 1.75
+            && goal_dz.abs() <= 96.0
+        {
+            action.navigation_debug_reason = SPAWN_AI_DEBUG_REACHED_HOLD;
+            return action;
+        }
+        state.reached = false;
+    }
+
+    let steering_dt = update_v2_steering_time(
+        &mut state.last_steering_time,
+        game_time_seconds,
+    );
+    let target = smooth_v2_target(state.smoothed_target, raw_target, steering_dt);
+    state.smoothed_target = Some(target);
 
     let dx = target.x - player.origin.x;
     let dy = target.y - player.origin.y;
@@ -714,37 +767,34 @@ fn action_for_bot_v2(
     let horizontal_distance = (dx * dx + dy * dy).sqrt();
     let distance_to_target = (horizontal_distance * horizontal_distance + dz * dz).sqrt();
 
-    if is_final_target
-        && horizontal_distance <= BOT_NAV_GOAL_TOLERANCE
-        && dz.abs() <= 64.0
-    {
-        state.reached = true;
-        action.navigation_debug_reason = SPAWN_AI_DEBUG_GOAL_REACHED;
-        return action;
-    }
-
-    if state.reached {
-        if horizontal_distance <= BOT_NAV_GOAL_TOLERANCE * 1.75 && dz.abs() <= 96.0 {
-            action.navigation_debug_reason = SPAWN_AI_DEBUG_REACHED_HOLD;
-            return action;
-        }
-        state.reached = false;
-    }
-
     let has_horizontal_target = horizontal_distance > 0.5;
     if !has_horizontal_target && dz.abs() <= 0.5 {
         action.navigation_debug_reason = SPAWN_AI_DEBUG_TARGET_AT_POSITION;
         return action;
     }
 
-    let yaw = if has_horizontal_target {
+    let desired_yaw = if has_horizontal_target {
         dy.atan2(dx).to_degrees()
     } else {
         player.eye_angles.y
     };
+    let target_speed_scale = turn_speed_scale(desired_yaw, player.eye_angles.y);
+    let initial_yaw = state.smoothed_yaw.unwrap_or(player.eye_angles.y);
+    let smoothed_yaw = smooth_v2_yaw(initial_yaw, desired_yaw, steering_dt);
+    let initial_speed_scale = state
+        .smoothed_speed_scale
+        .unwrap_or(target_speed_scale);
+    let speed_scale = smooth_v2_speed_scale(
+        initial_speed_scale,
+        target_speed_scale,
+        steering_dt,
+    );
+    state.smoothed_yaw = Some(smoothed_yaw);
+    state.smoothed_speed_scale = Some(speed_scale);
+
     action.flags = SPAWN_AI_ACTION_SET_MOVEMENT | SPAWN_AI_ACTION_SET_VIEW_ANGLES;
     action.forward_move = if has_horizontal_target {
-        BOT_NAV_MOVE_SPEED * turn_speed_scale(yaw, player.eye_angles.y)
+        BOT_NAV_MOVE_SPEED * speed_scale
     } else {
         0.0
     };
@@ -752,7 +802,7 @@ fn action_for_bot_v2(
     action.up_move = 0.0;
     action.view_angles = abi::SpawnAiVec3 {
         x: player.eye_angles.x,
-        y: normalize_yaw(yaw),
+        y: smoothed_yaw,
         z: player.eye_angles.z,
     };
 
@@ -812,6 +862,7 @@ fn action_for_bot_v2(
                             current_area_id,
                             state.goal_area_id,
                             &avoided_edges,
+                            bot.user_id,
                         ) {
                             let old_route = state
                                 .follower
@@ -841,6 +892,7 @@ fn action_for_bot_v2(
                             current_area_id,
                             state.goal_area_id,
                             &[],
+                            bot.user_id,
                         ) {
                             state.follower = Some(retried);
                             state.progress.reset();
@@ -915,14 +967,75 @@ fn horizontal_distance_squared(a: abi::SpawnAiVec3, b: abi::SpawnAiVec3) -> f32 
     dx * dx + dy * dy
 }
 
+fn route_preference_for_user(user_id: u32) -> i8 {
+    match user_id.saturating_sub(1) % 3 {
+        0 => -1,
+        1 => 0,
+        _ => 1,
+    }
+}
+
+fn lane_preference_for_user(user_id: u32) -> f32 {
+    match user_id.saturating_sub(1) % 3 {
+        0 => 0.30,
+        1 => 0.50,
+        _ => 0.70,
+    }
+}
+
+fn update_v2_steering_time(last_time: &mut Option<f64>, now: f64) -> f32 {
+    let delta = (*last_time)
+        .map(|previous| now - previous)
+        .filter(|delta| delta.is_finite() && *delta > 0.0 && *delta <= 0.25)
+        .unwrap_or(1.0 / 66.0);
+    *last_time = Some(now);
+    delta.clamp(1.0 / 240.0, 0.05) as f32
+}
+
+fn smooth_v2_target(
+    current: Option<abi::SpawnAiVec3>,
+    target: abi::SpawnAiVec3,
+    delta_time: f32,
+) -> abi::SpawnAiVec3 {
+    let Some(current) = current else {
+        return target;
+    };
+    let alpha = 1.0 - (-delta_time / BOT_NAV_V2_TARGET_RESPONSE_SECONDS).exp();
+    abi::SpawnAiVec3 {
+        x: current.x + (target.x - current.x) * alpha,
+        y: current.y + (target.y - current.y) * alpha,
+        z: current.z + (target.z - current.z) * alpha,
+    }
+}
+
+fn smooth_v2_yaw(current: f32, target: f32, delta_time: f32) -> f32 {
+    let difference = normalize_yaw(target - current);
+    let alpha = 1.0 - (-delta_time / BOT_NAV_V2_YAW_RESPONSE_SECONDS).exp();
+    let desired_step = difference * alpha;
+    let maximum_step = BOT_NAV_V2_MAX_YAW_RATE * delta_time;
+    normalize_yaw(current + desired_step.clamp(-maximum_step, maximum_step))
+}
+
+fn smooth_v2_speed_scale(current: f32, target: f32, delta_time: f32) -> f32 {
+    let response = if target < current {
+        BOT_NAV_V2_SPEED_BRAKE_RESPONSE_SECONDS
+    } else {
+        BOT_NAV_V2_SPEED_ACCEL_RESPONSE_SECONDS
+    };
+    let alpha = 1.0 - (-delta_time / response).exp();
+    current + (target - current) * alpha
+}
+
 fn turn_speed_scale(target_yaw: f32, current_yaw: f32) -> f32 {
     let turn_delta = normalize_yaw(target_yaw - current_yaw).abs();
-    if turn_delta >= 100.0 {
-        0.50
-    } else if turn_delta >= 50.0 {
-        0.73
-    } else {
+    if turn_delta <= 20.0 {
         1.0
+    } else if turn_delta <= 60.0 {
+        1.0 - ((turn_delta - 20.0) / 40.0) * 0.25
+    } else if turn_delta <= 110.0 {
+        0.75 - ((turn_delta - 60.0) / 50.0) * 0.25
+    } else {
+        0.50
     }
 }
 
@@ -2280,5 +2393,56 @@ mod tests {
         assert!(result.is_err());
         assert!(context.navigation.is_none());
         assert_eq!(world.nav_area_count, 1);
+    }
+
+    #[test]
+    fn v2_heading_smoothing_rate_limits_large_turns_and_wraps_short_way() {
+        let turned = smooth_v2_yaw(90.0, 0.0, 1.0 / 66.0);
+        assert!(turned < 90.0);
+        assert!(turned > 80.0);
+
+        let wrapped = smooth_v2_yaw(179.0, -179.0, 1.0 / 66.0);
+        let wrap_delta = normalize_yaw(wrapped - 179.0);
+        assert!(wrap_delta > 0.0);
+        assert!(wrap_delta < 2.0);
+    }
+
+    #[test]
+    fn v2_steering_target_interpolates_waypoint_changes() {
+        let start = abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let target = abi::SpawnAiVec3 { x: 100.0, y: 50.0, z: 0.0 };
+        let first = smooth_v2_target(None, start, 1.0 / 66.0);
+        let second = smooth_v2_target(Some(first), target, 1.0 / 66.0);
+        assert!(second.x > 0.0 && second.x < target.x);
+        assert!(second.y > 0.0 && second.y < target.y);
+    }
+
+    #[test]
+    fn v2_bots_receive_stable_distinct_route_and_lane_preferences() {
+        assert_eq!(route_preference_for_user(3), 1);
+        assert_eq!(route_preference_for_user(4), -1);
+        assert_eq!(route_preference_for_user(5), 0);
+        assert_eq!(lane_preference_for_user(3), 0.70);
+        assert_eq!(lane_preference_for_user(4), 0.30);
+        assert_eq!(lane_preference_for_user(5), 0.50);
+    }
+
+    #[test]
+    fn v2_runtime_turns_gradually_instead_of_snapping_to_target_yaw() {
+        let mut context = navigation_test_context();
+        let mut bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        bot.flags |= SPAWN_AI_BOT_NAVIGATION_V2;
+
+        let mut first_player = navigation_test_player(0.0, 77);
+        first_player.eye_angles.y = 90.0;
+        let first = context.action_for_bot(&bot, Some(&first_player), 1.0);
+        assert!(first.view_angles.y < 90.0);
+        assert!(first.view_angles.y > 80.0);
+
+        let mut second_player = navigation_test_player(0.0, 77);
+        second_player.eye_angles.y = first.view_angles.y;
+        let second = context.action_for_bot(&bot, Some(&second_player), 1.015);
+        assert!(second.view_angles.y < first.view_angles.y);
+        assert!(second.view_angles.y > 0.0);
     }
 }
