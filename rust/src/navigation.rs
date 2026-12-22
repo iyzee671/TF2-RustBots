@@ -1431,14 +1431,13 @@ mod tests {
         let graph = NavGraph::from_snapshot(&[low, high], &[uphill])
             .expect("valid one-way climb graph");
 
-        assert_eq!(
+        assert!(
             graph.random_reachable_goal(
                 SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 },
                 96.0,
                 1024.0,
                 7,
-            ),
-            None
+            ).is_none()
         );
     }
 
