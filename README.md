@@ -68,13 +68,15 @@ The admin interface now supports `sm_rustbots_goto <bot_client> <x> <y> <z>` and
 For each transition Rust uses the extracted connection portal, with a small offset into the next area so the bot doesn't aim to stop on the shared boundary. If the bot enters an area outside its route, Rust attempts a new route from that area. Movement and yaw are returned as ordinary action records; SourcePawn applies only those flagged fields to `OnPlayerRunCmd`. A destination within the arrival tolerance produces zero movement, and clearing a goal also produces a stop action.
 
 The first locomotion pass uses a fixed 300-unit forward command, immediate yaw alignment, and ordinary walking transitions. It now also detects lack of world-space progress: after 0.85 seconds without moving at least 16 units, Rust excludes the current directed nav transition and runs A* again to find another route. The excluded transition remains avoided for that bot's current goal. If no alternate route exists, the bot stops rather than pushing indefinitely into the obstruction. This is a graph-level recovery heuristic, not a physical hull trace; it can route around a prop only when the static navmesh contains an alternate corridor. Jumping, ladders, crouch traversal, class-specific speed/dodge behavior, collision-aware steering and dynamic blockers are still not included. No buttons, firing, weapon selection, or combat behavior are applied.
-### Stage 4E — first jump traversal action
+### Stage 4E — jump traversal from navmesh edge discontinuities
 
-The C++ extension already extracts the TF2 nav area's `NAV_MESH_JUMP` attribute into the immutable Rust navigation snapshot. Rust now checks whether either side of the next directed transition carries that attribute. When the bot is within 64 world units of the portal and SourcePawn reports it grounded, Rust returns a one-command jump-button pulse. The per-bot route state records the attempted transition so it does not continuously hold or reissue jump while approaching the same portal.
+Version 0.8.0 introduced grounded single-jump button actions for areas explicitly marked `NAV_MESH_JUMP`. Live testing on Harvest showed that this was insufficient for the red top balcony: the ground and balcony are connected in the navmesh, but the window opening itself has no navmesh area and the relevant connected areas are not necessarily marked with that area attribute.
 
-SourcePawn obtains the grounded state through `GetEntityFlags(client) & FL_ONGROUND`, passes it through the extension native, and applies the returned button mask to `OnPlayerRunCmd`. The C ABI layout is unchanged: the existing grounded-player flag, action button fields, and set-buttons action flag are reused.
+Version 0.9.0 therefore classifies directed nav connections using the vertical height difference at their shared portal. The C++ extractor calculates each side's portal-edge height from the area's corner geometry without calling non-inline server.dll methods. An upward edge discontinuity greater than the TF2 step height (18 units) and no higher than the SDK's single-jump height (41.8 units) is marked as a jump-up connection. Rust now treats this connection metadata as jump-required in addition to the existing `NAV_MESH_JUMP` area hint.
 
-This is the first single-jump movement pass. It does not yet support Scout double-jumps, ladders, crouch traversal, jump-trajectory planning, or dynamic obstacle detection. Live gameplay verification is still required; an A* route to the Harvest balcony has already been confirmed (area 7 to area 595, 26 areas), but that alone does not prove that its relevant navmesh transitions carry the jump attribute.
+When the bot is within 64 world units of the portal and SourcePawn reports it grounded, Rust returns a one-command `IN_JUMP` pulse. The per-bot route state records the attempted directed transition so it does not continuously hold or reissue jump while approaching it. SourcePawn supplies grounded state through `GetEntityFlags(client) & FL_ONGROUND` and applies the returned button mask through `OnPlayerRunCmd`. The C ABI layout remains unchanged; the existing nav-connection flags field is reused.
+
+This remains basic single-jump traversal: Scout double-jumps, drops, ladders, crouch traversal, trajectory planning and dynamic obstacle detection are not implemented. The new edge-height classification and button action are covered by Rust and linked ABI smoke tests; live Harvest verification is pending.
 
 ## SourceMod extension API compatibility
 
@@ -173,7 +175,7 @@ The `path` command is diagnostic only. To move a bot, assign a destination with 
 | Rust portal-based per-bot route following | Implemented; unit tests cover movement output, route progression and stop behavior |
 | Progress-based stuck detection and alternate-edge rerouting | Implemented; Rust tests verify that a stalled portal is excluded and an alternate route is selected |
 | SourcePawn movement action application and goto/stop commands | Live-tested: ordinary walking and stuck rerouting |
-| Grounded single-jump traversal for jump-marked navmesh transitions | Implemented in 0.8.0; Rust and ABI smoke tests added; live test pending |
+| Grounded single-jump traversal for jump-marked areas and upward navmesh edge discontinuities | Implemented in 0.9.0; Rust and ABI smoke tests added; live test pending |
 | Physical obstacle avoidance / trace-based steering | Not implemented; current recovery reroutes over alternate navmesh connections only |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
