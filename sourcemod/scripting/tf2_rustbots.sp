@@ -19,6 +19,8 @@ public Plugin myinfo =
 
 bool g_ManagedBot[MAXPLAYERS + 1];
 int g_ManagedUserId[MAXPLAYERS + 1];
+bool g_PendingBot[MAXPLAYERS + 1];
+int g_PendingUserId[MAXPLAYERS + 1];
 int g_LastReportedStatus[MAXPLAYERS + 1];
 int g_NextBotNumber = 1;
 
@@ -43,12 +45,12 @@ public void OnPluginStart()
 
 public void OnPluginEnd()
 {
-    CleanupAllManagedBots(true);
+    CleanupAllOwnedBots(true);
 }
 
 public void OnMapEnd()
 {
-    CleanupAllManagedBots(true);
+    CleanupAllOwnedBots(true);
 }
 
 public void OnClientDisconnect(int client)
@@ -63,12 +65,12 @@ public void OnClientDisconnect(int client)
         TF2RustBots_UnregisterBot(client);
     }
 
-    ClearManagedBot(client);
+    ClearBotState(client);
 }
 
 public Action Command_AddBot(int client, int args)
 {
-    if (CountManagedBots() >= TF2RB_MAX_MANAGED_BOTS)
+    if (CountOwnedBots() >= TF2RB_MAX_MANAGED_BOTS)
     {
         ReplyToCommand(client, "[TF2-RustBots] Managed bot limit (%d) reached.",
             TF2RB_MAX_MANAGED_BOTS);
@@ -100,7 +102,10 @@ public Action Command_AddBot(int client, int args)
         return Plugin_Handled;
     }
 
+    g_PendingBot[bot] = true;
+    g_PendingUserId[bot] = userId;
     RequestFrame(Frame_InitializeBot, userId);
+
     ReplyToCommand(client,
         "[TF2-RustBots] Created fake client %N (#%d); initializing next frame.",
         bot, bot);
@@ -110,8 +115,23 @@ public Action Command_AddBot(int client, int args)
 public void Frame_InitializeBot(any userId)
 {
     int bot = GetClientOfUserId(userId);
-    if (bot <= 0 || !IsClientInGame(bot) || !IsFakeClient(bot))
+    if (bot <= 0)
     {
+        return;
+    }
+
+    if (!g_PendingBot[bot] || g_PendingUserId[bot] != userId)
+    {
+        return;
+    }
+
+    if (!IsClientInGame(bot) || !IsFakeClient(bot))
+    {
+        ClearBotState(bot);
+        if (IsClientConnected(bot) && IsFakeClient(bot))
+        {
+            KickClient(bot, "TF2-RustBots could not initialize this fake client.");
+        }
         return;
     }
 
@@ -123,10 +143,13 @@ public void Frame_InitializeBot(any userId)
     {
         LogError("[TF2-RustBots] Could not register fake client %N (#%d).",
             bot, bot);
+        ClearBotState(bot);
         KickClient(bot, "TF2-RustBots failed to register this bot.");
         return;
     }
 
+    g_PendingBot[bot] = false;
+    g_PendingUserId[bot] = 0;
     g_ManagedBot[bot] = true;
     g_ManagedUserId[bot] = userId;
     g_LastReportedStatus[bot] = 0;
@@ -138,14 +161,15 @@ public void Frame_InitializeBot(any userId)
 
 public Action Command_RemoveBots(int client, int args)
 {
-    int removed = CleanupAllManagedBots(true);
-    ReplyToCommand(client, "[TF2-RustBots] Removed %d managed bot(s).", removed);
+    int removed = CleanupAllOwnedBots(true);
+    ReplyToCommand(client, "[TF2-RustBots] Removed %d owned bot(s).", removed);
     return Plugin_Handled;
 }
 
 public Action Command_BotStatus(int client, int args)
 {
     int count = 0;
+    int pending = 0;
 
     ReplyToCommand(client, "[TF2-RustBots] Core ready: %s; ABI: %d",
         TF2RustBots_IsCoreReady() ? "yes" : "no",
@@ -153,6 +177,15 @@ public Action Command_BotStatus(int client, int args)
 
     for (int bot = 1; bot <= MaxClients; bot++)
     {
+        if (g_PendingBot[bot])
+        {
+            pending++;
+            ReplyToCommand(client,
+                "[TF2-RustBots] Client %d | userid %d | initialization pending",
+                bot, g_PendingUserId[bot]);
+            continue;
+        }
+
         if (!IsTrackedBotCurrent(bot))
         {
             continue;
@@ -165,7 +198,9 @@ public Action Command_BotStatus(int client, int args)
             TF2RustBots_GetBotUpdateCount(bot));
     }
 
-    ReplyToCommand(client, "[TF2-RustBots] Managed bots: %d", count);
+    ReplyToCommand(client,
+        "[TF2-RustBots] Managed bots: %d; pending initialization: %d",
+        count, pending);
     return Plugin_Handled;
 }
 
@@ -239,19 +274,20 @@ bool IsTrackedBotCurrent(int client)
     if (!IsClientInGame(client)
         || !IsFakeClient(client)
         || GetClientUserId(client) != g_ManagedUserId[client]
-        || !TF2RustBots_IsBotRegistered(client)) {
+        || !TF2RustBots_IsBotRegistered(client))
+    {
         return false;
     }
 
     return true;
 }
 
-int CountManagedBots()
+int CountOwnedBots()
 {
     int count = 0;
     for (int client = 1; client <= MaxClients; client++)
     {
-        if (g_ManagedBot[client])
+        if (g_ManagedBot[client] || g_PendingBot[client])
         {
             count++;
         }
@@ -259,23 +295,33 @@ int CountManagedBots()
     return count;
 }
 
-int CleanupAllManagedBots(bool kickClients)
+int CleanupAllOwnedBots(bool kickClients)
 {
     int removed = 0;
 
     for (int client = 1; client <= MaxClients; client++)
     {
-        if (!g_ManagedBot[client])
+        if (!g_ManagedBot[client] && !g_PendingBot[client])
         {
             continue;
         }
 
-        TF2RustBots_UnregisterBot(client);
+        int userId = g_ManagedBot[client]
+            ? g_ManagedUserId[client]
+            : g_PendingUserId[client];
+        int currentClient = GetClientOfUserId(userId);
+
+        if (g_ManagedBot[client])
+        {
+            TF2RustBots_UnregisterBot(client);
+        }
+
         bool shouldKick = kickClients
+            && currentClient == client
             && IsClientConnected(client)
             && IsFakeClient(client);
 
-        ClearManagedBot(client);
+        ClearBotState(client);
         removed++;
 
         if (shouldKick)
@@ -287,9 +333,11 @@ int CleanupAllManagedBots(bool kickClients)
     return removed;
 }
 
-void ClearManagedBot(int client)
+void ClearBotState(int client)
 {
     g_ManagedBot[client] = false;
     g_ManagedUserId[client] = 0;
+    g_PendingBot[client] = false;
+    g_PendingUserId[client] = 0;
     g_LastReportedStatus[client] = 0;
 }
