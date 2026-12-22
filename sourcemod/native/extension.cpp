@@ -1,5 +1,6 @@
 #include "extension.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
