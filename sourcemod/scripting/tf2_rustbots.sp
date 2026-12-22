@@ -12,8 +12,8 @@ public Plugin myinfo =
 {
     name = "TF2-RustBots",
     author = "iyzee671",
-    description = "Native TF2 navmesh routing and Rust player-bot framework",
-    version = "0.5.0",
+    description = "Rust navmesh path-following TF2 bot framework",
+    version = "0.6.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -39,9 +39,13 @@ public void OnPluginStart()
         "Displays managed fake clients and Rust update counts.");
     RegAdminCmd("sm_rustbots_path", Command_FindPath, ADMFLAG_GENERIC,
         "Prints a read-only navmesh route from a managed bot to a world position.");
+    RegAdminCmd("sm_rustbots_goto", Command_Goto, ADMFLAG_GENERIC,
+        "Sends a managed bot along the navmesh to a world-space destination.");
+    RegAdminCmd("sm_rustbots_stop", Command_Stop, ADMFLAG_GENERIC,
+        "Clears a managed bot's destination and stops it.");
 
     PrintToServer(
-        "[TF2-RustBots] Stage 4C ready; ABI %d. Use sm_rustbots_add and sm_rustbots_path.",
+        "[TF2-RustBots] Stage 4D ready; ABI %d. Use sm_rustbots_add and sm_rustbots_goto.",
         TF2RustBots_GetAbiVersion());
 }
 
@@ -315,6 +319,76 @@ public Action Command_FindPath(int client, int args)
     return Plugin_Handled;
 }
 
+public Action Command_Goto(int client, int args)
+{
+    if (args != 4)
+    {
+        ReplyToCommand(client,
+            "[TF2-RustBots] Usage: sm_rustbots_goto <bot_client> <goal_x> <goal_y> <goal_z>");
+        return Plugin_Handled;
+    }
+
+    char arg[32];
+    GetCmdArg(1, arg, sizeof(arg));
+    int bot = StringToInt(arg);
+    if (!IsTrackedBotCurrent(bot))
+    {
+        ReplyToCommand(client,
+            "[TF2-RustBots] Client %d is not a currently managed bot.", bot);
+        return Plugin_Handled;
+    }
+
+    float goal[3];
+    for (int axis = 0; axis < 3; axis++)
+    {
+        GetCmdArg(axis + 2, arg, sizeof(arg));
+        if (!StringToFloatEx(arg, goal[axis]))
+        {
+            ReplyToCommand(client,
+                "[TF2-RustBots] Invalid coordinate: %s", arg);
+            return Plugin_Handled;
+        }
+    }
+
+    if (!TF2RustBots_SetBotGoal(bot, goal[0], goal[1], goal[2]))
+    {
+        ReplyToCommand(client,
+            "[TF2-RustBots] Could not assign a destination to client %d.", bot);
+        return Plugin_Handled;
+    }
+
+    ReplyToCommand(client,
+        "[TF2-RustBots] Destination set for %N: (%.1f, %.1f, %.1f).",
+        bot, goal[0], goal[1], goal[2]);
+    return Plugin_Handled;
+}
+
+public Action Command_Stop(int client, int args)
+{
+    if (args != 1)
+    {
+        ReplyToCommand(client,
+            "[TF2-RustBots] Usage: sm_rustbots_stop <bot_client>");
+        return Plugin_Handled;
+    }
+
+    char arg[32];
+    GetCmdArg(1, arg, sizeof(arg));
+    int bot = StringToInt(arg);
+    if (!IsTrackedBotCurrent(bot))
+    {
+        ReplyToCommand(client,
+            "[TF2-RustBots] Client %d is not a currently managed bot.", bot);
+        return Plugin_Handled;
+    }
+
+    TF2RustBots_ClearBotGoal(bot);
+    ReplyToCommand(client,
+        "[TF2-RustBots] Cleared destination for %N; movement will stop on its next command tick.",
+        bot);
+    return Plugin_Handled;
+}
+
 public Action OnPlayerRunCmd(
     int client,
     int &buttons,
@@ -335,11 +409,37 @@ public Action OnPlayerRunCmd(
 
     // The extension reads the native IPlayerInfo snapshot. SourcePawn only
     // supplies TF2's class ID plus the command's server tick/time context.
+    float forwardMove = 0.0;
+    float sideMove = 0.0;
+    float upMove = 0.0;
+    float desiredYaw = 0.0;
+    int actionFlags = 0;
+
     int status = TF2RustBots_TickBot(
         client,
         view_as<int>(TF2_GetPlayerClass(client)),
         GetGameTickCount(),
-        GetGameTime());
+        GetGameTime(),
+        forwardMove,
+        sideMove,
+        upMove,
+        desiredYaw,
+        actionFlags);
+
+    if (status == 0)
+    {
+        if ((actionFlags & TF2RB_ACTION_SET_VIEW_ANGLES) != 0)
+        {
+            commandAngles[1] = desiredYaw;
+        }
+
+        if ((actionFlags & TF2RB_ACTION_SET_MOVEMENT) != 0)
+        {
+            commandMove[0] = forwardMove;
+            commandMove[1] = sideMove;
+            commandMove[2] = upMove;
+        }
+    }
 
     if (status != 0 && g_LastReportedStatus[client] != status)
     {
@@ -353,8 +453,8 @@ public Action OnPlayerRunCmd(
         g_LastReportedStatus[client] = 0;
     }
 
-    // Stage 4C route queries are diagnostic-only; Stage 4A still leaves all
-    // buttons, movement and view angles untouched.
+    // Stage 4D applies only the movement and yaw fields returned by Rust.
+    // Buttons, jumping, firing and weapon selection remain untouched.
     return Plugin_Continue;
 }
 
