@@ -309,45 +309,45 @@ impl SpawnAiContext {
             state.last_progress_time = game_time_seconds;
             state.stuck_jump_attempts = 0;
         } else if game_time_seconds - state.last_progress_time >= BOT_NAV_STUCK_TIMEOUT_SECONDS {
-                if state.stuck_jump_attempts < BOT_NAV_STUCK_JUMP_ATTEMPTS {
-                    // If the bot is airborne, defer the attempt until a later
-                    // grounded check. Resetting the timer avoids command-rate
-                    // retries while still allowing an immediate jump on landing.
-                    state.last_progress_time = game_time_seconds;
-                    if player.flags & SPAWN_AI_PLAYER_GROUNDED != 0 {
-                        action.flags |= SPAWN_AI_ACTION_SET_BUTTONS;
-                        action.buttons_mask = BOT_NAV_BUTTON_JUMP;
-                        action.buttons = BOT_NAV_BUTTON_JUMP;
-                        state.stuck_jump_attempts += 1;
-                    }
-                    return action;
+            if state.stuck_jump_attempts < BOT_NAV_STUCK_JUMP_ATTEMPTS {
+                // If the bot is airborne, defer the attempt until a later
+                // grounded check. Resetting the timer avoids command-rate
+                // retries while still allowing an immediate jump on landing.
+                state.last_progress_time = game_time_seconds;
+                if player.flags & SPAWN_AI_PLAYER_GROUNDED != 0 {
+                    action.flags |= SPAWN_AI_ACTION_SET_BUTTONS;
+                    action.buttons_mask = BOT_NAV_BUTTON_JUMP;
+                    action.buttons = BOT_NAV_BUTTON_JUMP;
+                    state.stuck_jump_attempts += 1;
+                }
+                return action;
+            }
+
+            if state.next_area_index < state.route.len() {
+                let blocked_transition = (current_area_id, state.route[state.next_area_index]);
+                if !state.avoided_edges.contains(&blocked_transition) {
+                    state.avoided_edges.push(blocked_transition);
                 }
 
-                if state.next_area_index < state.route.len() {
-                    let blocked_transition = (current_area_id, state.route[state.next_area_index]);
-                    if !state.avoided_edges.contains(&blocked_transition) {
-                        state.avoided_edges.push(blocked_transition);
-                    }
-                    // A nav portal is one physical opening. Avoid it in both
-                    // directions so a later reverse trip does not retry the
-                    // same handle/window from the opposite side.
-                    let reverse_transition = (blocked_transition.1, blocked_transition.0);
-                    if !state.avoided_edges.contains(&reverse_transition) {
-                        state.avoided_edges.push(reverse_transition);
-                    }
-                    if rebuild_bot_route(graph, state, current_area_id) {
-                            state.progress_transition = None;
-                            state.best_progress_distance = horizontal_distance;
-                            state.last_progress_time = game_time_seconds;
-                            state.stuck_jump_attempts = 0;
-                            return stopped_action(bot.entity_index);
-                    }
-                    state.failed = true;
+                // A nav portal is one physical opening. Avoid it in both
+                // directions so a later reverse trip does not retry the
+                // same handle/window from the opposite side.
+                let reverse_transition = (blocked_transition.1, blocked_transition.0);
+                if !state.avoided_edges.contains(&reverse_transition) {
+                    state.avoided_edges.push(reverse_transition);
+                }
+
+                if rebuild_bot_route(graph, state, current_area_id) {
+                    state.progress_transition = None;
+                    state.best_progress_distance = horizontal_distance;
+                    state.last_progress_time = game_time_seconds;
+                    state.stuck_jump_attempts = 0;
                     return stopped_action(bot.entity_index);
                 }
-                state.failed = true;
-                return stopped_action(bot.entity_index);
             }
+
+            state.failed = true;
+            return stopped_action(bot.entity_index);
         }
 
         // Navmesh jump areas are traversal hints. Pulse IN_JUMP once when the
