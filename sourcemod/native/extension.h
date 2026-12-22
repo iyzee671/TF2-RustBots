@@ -46,6 +46,7 @@ public:
     SpawnAiStatus ProcessBotCommand(
         int client,
         int classId,
+        bool isGrounded,
         uint64_t serverTick,
         double gameTimeSeconds,
         SpawnAiAction *actionOut) noexcept;
