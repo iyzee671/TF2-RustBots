@@ -16,6 +16,7 @@ use abi::{
     SPAWN_AI_PLAYER_GROUNDED, SPAWN_AI_NAV_JUMP,
     SPAWN_AI_ACTION_SET_BUTTONS, SPAWN_AI_ACTION_SET_MOVEMENT,
     SPAWN_AI_ACTION_SET_VIEW_ANGLES,
+    SPAWN_AI_DEBUG_NONE,
     SPAWN_AI_DEBUG_MOVING,
     SPAWN_AI_DEBUG_FAILED_LATCHED,
     SPAWN_AI_DEBUG_GOAL_AREA_NOT_FOUND,
@@ -66,6 +67,7 @@ struct BotNavigationState {
     has_progress_sample: bool,
     failed: bool,
     reached: bool,
+    failure_reason: u32,
 }
 
 /// Opaque per-server AI context. Engine pointers and SourceMod handles must
@@ -141,7 +143,11 @@ impl SpawnAiContext {
         }
 
         if state.failed {
-            action.navigation_debug_reason = SPAWN_AI_DEBUG_FAILED_LATCHED;
+            action.navigation_debug_reason = if state.failure_reason != SPAWN_AI_DEBUG_NONE {
+                state.failure_reason
+            } else {
+                SPAWN_AI_DEBUG_FAILED_LATCHED
+            };
             return action;
         }
 
@@ -151,6 +157,7 @@ impl SpawnAiContext {
                 BOT_NAV_SNAP_DISTANCE,
             ) else {
                 state.failed = true;
+                state.failure_reason = SPAWN_AI_DEBUG_GOAL_AREA_NOT_FOUND;
                 action.navigation_debug_reason = SPAWN_AI_DEBUG_GOAL_AREA_NOT_FOUND;
                 return action;
             };
@@ -169,6 +176,7 @@ impl SpawnAiContext {
         if state.route.is_empty() {
             if !rebuild_bot_route(graph, state, current_area_id) {
                 state.failed = true;
+                state.failure_reason = SPAWN_AI_DEBUG_INITIAL_ROUTE_FAILED;
                 action.navigation_debug_reason = SPAWN_AI_DEBUG_INITIAL_ROUTE_FAILED;
                 return action;
             }
@@ -259,6 +267,7 @@ impl SpawnAiContext {
                         state.has_route_position = true;
                         if !rebuild_bot_route(graph, state, nearest_area_id) {
                             state.failed = true;
+                            state.failure_reason = SPAWN_AI_DEBUG_REBUILD_ROUTE_FAILED;
                             action.navigation_debug_reason = SPAWN_AI_DEBUG_REBUILD_ROUTE_FAILED;
                             return action;
                         }
@@ -270,6 +279,7 @@ impl SpawnAiContext {
                     state.has_route_position = true;
                     if !rebuild_bot_route(graph, state, nearest_area_id) {
                         state.failed = true;
+                        state.failure_reason = SPAWN_AI_DEBUG_REBUILD_ROUTE_FAILED;
                         action.navigation_debug_reason = SPAWN_AI_DEBUG_REBUILD_ROUTE_FAILED;
                         return action;
                     }
@@ -291,6 +301,7 @@ impl SpawnAiContext {
                 // Rebuild once from the currently accepted area before failing.
                 if !rebuild_bot_route(graph, state, current_area_id) {
                     state.failed = true;
+                    state.failure_reason = SPAWN_AI_DEBUG_STEERING_TARGET_REBUILD_FAILED;
                     action.navigation_debug_reason = SPAWN_AI_DEBUG_STEERING_TARGET_REBUILD_FAILED;
                     return action;
                 }
@@ -309,6 +320,7 @@ impl SpawnAiContext {
                     }
                     None => {
                         state.failed = true;
+                        state.failure_reason = SPAWN_AI_DEBUG_STEERING_TARGET_MISSING;
                         action.navigation_debug_reason = SPAWN_AI_DEBUG_STEERING_TARGET_MISSING;
                         return action;
                     }
@@ -439,6 +451,7 @@ impl SpawnAiContext {
             }
 
             state.failed = true;
+            state.failure_reason = SPAWN_AI_DEBUG_NO_ALTERNATE_ROUTE;
             let mut stopped = stopped_action(bot.entity_index);
             stopped.navigation_debug_reason = SPAWN_AI_DEBUG_NO_ALTERNATE_ROUTE;
             return stopped;
@@ -572,6 +585,7 @@ fn rebuild_bot_route(
             state.next_area_index = 1;
             state.jump_attempted_transition = None;
             state.failed = false;
+            state.failure_reason = SPAWN_AI_DEBUG_NONE;
             true
         }
         navigation::PathSearchResult::Found(_) => false,
