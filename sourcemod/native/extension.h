@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 class TF2RustBotsExtension final : public SDKExtension,
                                    private SourceMod::IClientListener {
@@ -55,8 +56,22 @@ private:
     void ClearAllBotRegistrations() noexcept;
     void ReportSnapshotFailure(int client, const char *reason) noexcept;
 
+    bool InitializeNavMeshAccess() noexcept;
+    void ShutdownNavMeshAccess() noexcept;
+    bool EnsureNavigationSnapshot(double gameTimeSeconds) noexcept;
+    bool BuildNavigationSnapshot() noexcept;
+    void ClearNavigationSnapshot() noexcept;
+
     spawn_ai::CoreBridge core_;
     std::array<BotRegistration, kMaxTrackedClients> bots_{};
+    SourceMod::IGameConfig *navGameConfig_ = nullptr;
+    void *navAreasVector_ = nullptr;
+    std::vector<SpawnAiNavAreaSnapshot> navAreasSnapshot_;
+    std::vector<SpawnAiNavConnectionSnapshot> navConnectionsSnapshot_;
+    uint32_t navSnapshotGeneration_ = 0;
+    double nextNavSnapshotAttemptTime_ = 0.0;
+    bool navSnapshotReady_ = false;
+    bool navSnapshotFailureLogged_ = false;
     uint32_t mapGeneration_ = 1;
 };
 
