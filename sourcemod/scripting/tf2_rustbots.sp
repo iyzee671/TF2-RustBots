@@ -14,7 +14,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.22.0",
+    version = "0.23.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -29,6 +29,7 @@ ConVar g_hAutoWander;
 ConVar g_hLocalAvoidance;
 ConVar g_hVisualizePaths;
 ConVar g_hDebugDiagnostics;
+ConVar g_hNavigationV2;
 int g_PathBeamSprite = 0;
 float g_DiagnosticNextPrint[MAXPLAYERS + 1];
 float g_DiagnosticPreviousOrigin[MAXPLAYERS + 1][3];
@@ -113,12 +114,22 @@ public void OnPluginStart()
         0.0,
         true,
         1.0);
+    g_hNavigationV2 = CreateConVar(
+        "sm_rustbots_navigation_v2",
+        "0",
+        "Use the experimental Rust Navigation V2 portal follower for all managed bots (requires testing; default off).",
+        FCVAR_NOTIFY,
+        true,
+        0.0,
+        true,
+        1.0);
+    HookConVarChange(g_hNavigationV2, OnNavigationV2Changed);
 
     CreateTimer(1.0, Timer_AutoWander, _, TIMER_REPEAT);
     CreateTimer(TF2RB_PATH_VISUALIZE_INTERVAL, Timer_VisualizeBotPaths, _, TIMER_REPEAT);
 
     PrintToServer(
-        "[TF2-RustBots] Stage 4G ready; ABI %d. Use sm_rustbots_add, sm_rustbots_goto or sm_rustbots_wander.",
+        "[TF2-RustBots] Stage 4G ready; ABI %d. Use sm_rustbots_add, sm_rustbots_goto or sm_rustbots_wander. Navigation V2 is disabled by default.",
         TF2RustBots_GetAbiVersion());
 }
 
@@ -574,6 +585,7 @@ public Action OnPlayerRunCmd(
         isGrounded,
         GetGameTickCount(),
         GetGameTime(),
+        g_hNavigationV2 != null && g_hNavigationV2.BoolValue,
         forwardMove,
         sideMove,
         upMove,
@@ -1255,6 +1267,20 @@ void ClearBotState(int client)
         g_WanderGoal[client][axis] = 0.0;
         g_BotGoal[client][axis] = 0.0;
         g_WanderLastOrigin[client][axis] = 0.0;
+    }
+}
+
+public void OnNavigationV2Changed(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+    if (StringToInt(newValue) != 0)
+    {
+        PrintToServer(
+            "[TF2-RustBots] EXPERIMENTAL Navigation V2 enabled. Current SourcePawn hull steering remains active; live validation is required.");
+    }
+    else
+    {
+        PrintToServer(
+            "[TF2-RustBots] Navigation V2 disabled; the existing V1 Rust follower is active.");
     }
 }
 
