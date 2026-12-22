@@ -7,6 +7,8 @@
 #include <limits>
 #include <new>
 
+// Follow the HL2SDK game-server include order: cbase.h must precede nav headers.
+#include <cbase.h>
 #include <nav_area.h>
 
 // The TF2 SDK player-info interface references this global-vars type
@@ -431,9 +433,9 @@ bool TF2RustBotsExtension::BuildNavigationSnapshot() noexcept {
             if (attributes & NAV_MESH_JUMP) {
                 snapshot.flags |= SPAWN_AI_NAV_JUMP;
             }
-            if (area->IsBlocked(TEAM_ANY)) {
-                snapshot.flags |= SPAWN_AI_NAV_BLOCKED;
-            }
+            // Do not bake IsBlocked() into this per-map cache: doors,
+            // func_nav_blockers and TF round-state can change at runtime.
+            // A live blocked-area overlay will be added in a later milestone.
 
             for (int direction = 0; direction < NUM_DIRECTIONS; ++direction) {
                 const int adjacentCount = area->GetAdjacentCount(
