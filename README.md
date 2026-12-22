@@ -174,7 +174,8 @@ The current V2 slices add:
 - A recoverable stuck policy: one jump attempt when the bot is grounded and
   the transition permits it, followed by an eight-second temporary avoidance
   lease for the active directed portal. When the lease expires, the original
-  route can be retried. Changing portals resets the recovery state.
+  route can be retried. Changing portals or recording renewed progress resets
+  the recovery state.
 - Rust tests for portal approach/crossing, outside-aperture movement,
   overlapping floors, vertical portals, progress thresholds, clock resets,
   grounded jump recovery, drop-down handling and temporary-avoidance expiry.
@@ -304,7 +305,7 @@ The `path` command is diagnostic only. To move a bot manually, assign a destinat
 | Live route visualization | 0.19.0 adds `sm_rustbots_visualize_paths` with green walk, orange jump and blue drop beams; SourcePawn compile passes with 1.13.0.7344; live TF2 verification pending |
 | Live movement diagnostics | 0.20.0 compares Rust commands with engine velocity/displacement; 0.21.0 adds explicit Rust zero-command reason codes; Windows/Linux CI validation pending |
 | Final destination projection into resolved nav-area footprint | Implemented in 0.22.0; Rust regression tests added; Windows/Linux CI and live Harvest validation pending |
-| Navigation V2 portal corridor and explicit crossing cursor | Experimental on `navigation-v2`; Rust tests added; not connected to runtime movement; CI and live validation pending |
+| Navigation V2 portal corridor, progress tracking and temporary recovery | Experimental on `navigation-v2`; Rust regression tests added; policy is not connected to runtime movement; CI and live validation pending |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
 
