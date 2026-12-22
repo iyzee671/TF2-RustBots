@@ -170,6 +170,27 @@ void TF2RustBotsExtension::ClearAllBotRegistrations() noexcept {
     }
 }
 
+void TF2RustBotsExtension::ReportSnapshotFailure(
+    const int client,
+    const char *reason) noexcept {
+    if (client <= 0 || static_cast<size_t>(client) >= bots_.size()) {
+        return;
+    }
+
+    BotRegistration &registration = bots_[static_cast<size_t>(client)];
+    if (registration.failureLogged) {
+        return;
+    }
+
+    registration.failureLogged = true;
+    smutils->LogMessage(
+        myself,
+        "Snapshot rejected for client %d (userid %d): %s",
+        client,
+        registration.userId,
+        reason);
+}
+
 bool TF2RustBotsExtension::RegisterBot(const int client) noexcept {
     if (!core_.IsReady()) {
         return false;
@@ -259,11 +280,29 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
         return SPAWN_AI_STATUS_INVALID_ARGUMENT;
     }
 
+    BotRegistration &registration = bots_[static_cast<size_t>(client)];
     IPlayerInfo *playerInfo = gamePlayer->GetPlayerInfo();
-    if (playerInfo == nullptr
-        || !playerInfo->IsConnected()
-        || !playerInfo->IsPlayer()
-        || !playerInfo->IsFakeClient()) {
+    if (playerInfo == nullptr) {
+        ReportSnapshotFailure(client, "IGamePlayer::GetPlayerInfo returned null");
+        return SPAWN_AI_STATUS_INVALID_DATA;
+    }
+
+    const bool playerInfoConnected = playerInfo->IsConnected();
+    const bool playerInfoPlayer = playerInfo->IsPlayer();
+    const bool playerInfoFake = playerInfo->IsFakeClient();
+    if (!playerInfoConnected || !playerInfoPlayer || !playerInfoFake) {
+        if (!registration.failureLogged) {
+            registration.failureLogged = true;
+            smutils->LogMessage(
+                myself,
+                "Snapshot rejected for client %d (userid %d): IPlayerInfo flags "
+                "connected=%d player=%d fake=%d",
+                client,
+                registration.userId,
+                playerInfoConnected ? 1 : 0,
+                playerInfoPlayer ? 1 : 0,
+                playerInfoFake ? 1 : 0);
+        }
         return SPAWN_AI_STATUS_INVALID_DATA;
     }
 
@@ -287,10 +326,10 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
         || !std::isfinite(eyeAngles.x)
         || !std::isfinite(eyeAngles.y)
         || !std::isfinite(eyeAngles.z)) {
+        ReportSnapshotFailure(client, "native origin or view angles contain non-finite values");
         return SPAWN_AI_STATUS_INVALID_DATA;
     }
 
-    BotRegistration &registration = bots_[static_cast<size_t>(client)];
     SpawnAiVec3 velocity{};
 
     // IPlayerInfo intentionally exposes position but not physical velocity.
@@ -369,6 +408,9 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
     uint32_t actionCount = 0;
     const SpawnAiStatus status = core_.Update(frame, &action, 1, &actionCount);
     if (status != SPAWN_AI_STATUS_OK) {
+        if (status == SPAWN_AI_STATUS_INVALID_DATA) {
+            ReportSnapshotFailure(client, "Rust core rejected the frame as invalid data");
+        }
         return status;
     }
 
@@ -377,12 +419,14 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
     if (actionCount != 1
         || action.entity_index != static_cast<uint32_t>(client)
         || action.flags != 0) {
+        ReportSnapshotFailure(client, "Rust returned an unexpected neutral action");
         return SPAWN_AI_STATUS_INVALID_DATA;
     }
 
     registration.previousOrigin = origin;
     registration.previousSampleTime = gameTimeSeconds;
     registration.hasPreviousSample = true;
+    registration.failureLogged = false;
 
     if (registration.updateCount != 0xFFFFFFFFu) {
         ++registration.updateCount;
