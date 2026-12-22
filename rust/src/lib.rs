@@ -2,6 +2,7 @@
 
 mod abi;
 mod navigation;
+mod navigation_v2;
 
 use abi::{
     SpawnAiAction, SpawnAiBotInput, SpawnAiFrameInput, SpawnAiFrameOutput,
