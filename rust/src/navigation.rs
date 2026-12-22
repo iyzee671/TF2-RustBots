@@ -26,6 +26,8 @@ const NAV_CONNECTION_UNTRAVERSABLE_UP: u32 =
 const NAV_CONNECTION_UNTRAVERSABLE_DROP: u32 =
     crate::abi::SPAWN_AI_NAV_CONNECTION_UNTRAVERSABLE_DROP;
 const NAV_JUMP_COST_MULTIPLIER: f32 = 2.0;
+const NAV_ROUTE_SIDE_PREFERENCE_PENALTY: f32 = 1.015;
+const NAV_ROUTE_SIDE_DEAD_ZONE: f32 = 24.0;
 const COST_EPSILON: f32 = 0.000_01;
 
 #[derive(Clone, Copy, Debug)]
@@ -872,6 +874,21 @@ impl NavGraph {
         max_expansions: usize,
         avoided_edges: &[(u32, u32)],
     ) -> PathSearchResult {
+        self.find_path_avoiding_edges_with_preference(
+            start_area_id, goal_area_id, max_expansions, avoided_edges, 0,
+        )
+    }
+
+    /// Find a route with a bounded per-bot preference for one side of the
+    /// start-to-goal axis. This is a soft cost preference, never a hard block.
+    pub(crate) fn find_path_avoiding_edges_with_preference(
+        &self,
+        start_area_id: u32,
+        goal_area_id: u32,
+        max_expansions: usize,
+        avoided_edges: &[(u32, u32)],
+        route_preference: i8,
+    ) -> PathSearchResult {
         let Some(&start) = self.area_index.get(&start_area_id) else {
             return PathSearchResult::NotFound;
         };
@@ -888,6 +905,13 @@ impl NavGraph {
         if start == goal {
             return PathSearchResult::Found(vec![start_area_id]);
         }
+
+        let start_center = self.nodes[start].center;
+        let goal_center = self.nodes[goal].center;
+        let route_dx = goal_center.x - start_center.x;
+        let route_dy = goal_center.y - start_center.y;
+        let route_length = (route_dx * route_dx + route_dy * route_dy).sqrt();
+        let route_preference = route_preference.clamp(-1, 1);
 
         if max_expansions == 0 {
             return PathSearchResult::ExpansionLimit;
@@ -964,7 +988,26 @@ impl NavGraph {
                 } else {
                     transition_cost
                 };
-                let tentative_g = current.g_score + area_cost;
+                // A tiny cost preference distributes bots across near-equal
+                // corridors without excluding a materially better route.
+                let side_penalty = if route_length > 1.0 && route_preference != 0 {
+                    let next_center = self.nodes[next].center;
+                    let cross_track = route_dx * (next_center.y - start_center.y)
+                        - route_dy * (next_center.x - start_center.x);
+                    let lateral_offset = cross_track / route_length;
+                    let prefers_opposite_side = (route_preference > 0
+                        && lateral_offset < -NAV_ROUTE_SIDE_DEAD_ZONE)
+                        || (route_preference < 0
+                            && lateral_offset > NAV_ROUTE_SIDE_DEAD_ZONE);
+                    if prefers_opposite_side {
+                        NAV_ROUTE_SIDE_PREFERENCE_PENALTY
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
+                let tentative_g = current.g_score + area_cost * side_penalty;
                 if tentative_g + COST_EPSILON >= g_scores[next] {
                     continue;
                 }
@@ -1722,5 +1765,29 @@ mod tests {
             graph.find_path(10, 40, 0),
             PathSearchResult::ExpansionLimit
         );
+    }
+
+    #[test]
+    fn seeded_route_preference_selects_opposite_near_equal_corridors() {
+        let areas = [
+            area(10, 0, 2, 0.0, 0.0, 0),
+            area(20, 2, 1, 100.0, 64.0, 0),
+            area(30, 3, 1, 100.0, -64.0, 0),
+            area(40, 4, 0, 200.0, 0.0, 0),
+        ];
+        let connections = [
+            connection(10, 20, 120.0),
+            connection(10, 30, 120.0),
+            connection(20, 40, 120.0),
+            connection(30, 40, 120.0),
+        ];
+        let graph = NavGraph::from_snapshot(&areas, &connections)
+            .expect("valid symmetric two-lane graph");
+
+        let left = graph.find_path_avoiding_edges_with_preference(10, 40, 128, &[], 1);
+        let right = graph.find_path_avoiding_edges_with_preference(10, 40, 128, &[], -1);
+
+        assert_eq!(left, PathSearchResult::Found(vec![10, 20, 40]));
+        assert_eq!(right, PathSearchResult::Found(vec![10, 30, 40]));
     }
 }
