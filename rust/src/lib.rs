@@ -1271,7 +1271,7 @@ mod tests {
                 area_id: 10,
                 flags: 0,
                 first_connection: 0,
-                connection_count: 1,
+                connection_count: 2,
                 center: abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 },
                 half_width: 32.0,
                 half_depth: 32.0,
@@ -1280,20 +1280,21 @@ mod tests {
                 struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
                 area_id: 20,
                 flags: 0,
-                first_connection: 1,
+                first_connection: 2,
                 connection_count: 0,
                 center: abi::SpawnAiVec3 { x: 200.0, y: 0.0, z: 0.0 },
                 half_width: 32.0,
                 half_depth: 32.0,
             },
             // This overlapping upper area becomes the nearest-area result
-            // during a jump arc, despite no horizontal movement.
+            // during a jump arc, despite no horizontal movement. It is not
+            // part of the bot's intended lower-floor route.
             SpawnAiNavAreaSnapshot {
                 struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
                 area_id: 30,
                 flags: 0,
-                first_connection: 1,
-                connection_count: 2,
+                first_connection: 2,
+                connection_count: 1,
                 center: abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 24.0 },
                 half_width: 32.0,
                 half_depth: 32.0,
@@ -1304,7 +1305,7 @@ mod tests {
                 flags: 0,
                 first_connection: 3,
                 connection_count: 1,
-                center: abi::SpawnAiVec3 { x: 100.0, y: 100.0, z: 24.0 },
+                center: abi::SpawnAiVec3 { x: 0.0, y: 100.0, z: 24.0 },
                 half_width: 32.0,
                 half_depth: 32.0,
             },
@@ -1320,6 +1321,14 @@ mod tests {
             },
             SpawnAiNavConnectionSnapshot {
                 struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+                from_area_id: 10,
+                to_area_id: 40,
+                flags: 0,
+                traversal_cost: 300.0,
+                portal_center: abi::SpawnAiVec3 { x: 0.0, y: 50.0, z: 12.0 },
+            },
+            SpawnAiNavConnectionSnapshot {
+                struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
                 from_area_id: 30,
                 to_area_id: 20,
                 flags: 0,
@@ -1328,19 +1337,11 @@ mod tests {
             },
             SpawnAiNavConnectionSnapshot {
                 struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
-                from_area_id: 30,
-                to_area_id: 40,
-                flags: 0,
-                traversal_cost: 200.0,
-                portal_center: abi::SpawnAiVec3 { x: 50.0, y: 50.0, z: 24.0 },
-            },
-            SpawnAiNavConnectionSnapshot {
-                struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
                 from_area_id: 40,
                 to_area_id: 20,
                 flags: 0,
                 traversal_cost: 200.0,
-                portal_center: abi::SpawnAiVec3 { x: 150.0, y: 50.0, z: 12.0 },
+                portal_center: abi::SpawnAiVec3 { x: 50.0, y: 50.0, z: 12.0 },
             },
         ];
         let mut context = SpawnAiContext::new();
@@ -1370,7 +1371,7 @@ mod tests {
         assert!(context.bot_navigation.get(&2).unwrap().avoided_edges.is_empty());
 
         // Repeated vertical snaps must preserve the retry counter, eventually
-        // blacklisting the upper-side edge and selecting its alternate route.
+        // blacklisting the lower-side edge and selecting the alternate route.
         let first_jump = context.action_for_bot(&bot, Some(&grounded), 2.8);
         assert_ne!(first_jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
         assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 1);
@@ -1386,8 +1387,8 @@ mod tests {
         let reroute = context.action_for_bot(&bot, Some(&airborne), 5.5);
         assert_eq!(reroute.forward_move, 0.0);
         let state = context.bot_navigation.get(&2).unwrap();
-        assert_eq!(state.avoided_edges, vec![(30, 20), (20, 30)]);
-        assert_eq!(state.route, vec![30, 40, 20]);
+        assert_eq!(state.avoided_edges, vec![(10, 20), (20, 10)]);
+        assert_eq!(state.route, vec![10, 40, 20]);
         assert_eq!(state.stuck_jump_attempts, 0);
     }
 
