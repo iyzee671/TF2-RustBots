@@ -13,6 +13,9 @@ const MAX_WALK_VERTICAL_SEPARATION: f32 = 72.0;
 const DROP_VERTICAL_ALLOWANCE: f32 = 48.0;
 const TARGET_CROSSING_OFFSET: f32 = 32.0;
 const VECTOR_EPSILON: f32 = 0.001;
+const PORTAL_CLEARANCE_PROBE_COUNT: usize = 7;
+const MIN_PORTAL_SWEEP_CLEARANCE: f32 = 0.92;
+const PORTAL_TARGET_HYSTERESIS: f32 = 6.0;
 
 #[derive(Clone, Copy)]
 pub(crate) struct RoutePortal {
@@ -63,34 +66,28 @@ impl RoutePortal {
         }
     }
 
-    /// Closest point on the already-inset portal segment to the bot's XY
-    /// position. This is the same useful property as
-    /// CNavArea::ComputeClosestPointInPortal: approach the opening where the
-    /// bot actually is, rather than always aiming at its midpoint.
-    pub(crate) fn closest_point(&self, position: SpawnAiVec3) -> SpawnAiVec3 {
+    fn closest_fraction(&self, position: SpawnAiVec3) -> f32 {
         let dx = self.right.x - self.left.x;
         let dy = self.right.y - self.left.y;
         let length_squared = dx * dx + dy * dy;
         if length_squared <= VECTOR_EPSILON * VECTOR_EPSILON {
-            return self.center;
+            return 0.5;
         }
 
-        let projection = (((position.x - self.left.x) * dx
+        (((position.x - self.left.x) * dx
             + (position.y - self.left.y) * dy)
             / length_squared)
-            .clamp(0.0, 1.0);
-
-        SpawnAiVec3 {
-            x: self.left.x + dx * projection,
-            y: self.left.y + dy * projection,
-            z: self.center.z,
-        }
+            .clamp(0.0, 1.0)
     }
 
-    /// Aim through the opening, not at the portal boundary itself. The target
-    /// remains on the destination side to prevent boundary oscillation.
-    pub(crate) fn steering_target(&self, position: SpawnAiVec3) -> SpawnAiVec3 {
-        let point = self.closest_point(position);
+    fn point_at_fraction(&self, fraction: f32) -> SpawnAiVec3 {
+        let fraction = fraction.clamp(0.0, 1.0);
+        let point = SpawnAiVec3 {
+            x: self.left.x + (self.right.x - self.left.x) * fraction,
+            y: self.left.y + (self.right.y - self.left.y) * fraction,
+            z: self.center.z,
+        };
+
         if self.normal_x == 0.0 && self.normal_y == 0.0 {
             return point;
         }
@@ -100,6 +97,24 @@ impl RoutePortal {
             y: point.y + self.normal_y * TARGET_CROSSING_OFFSET,
             z: point.z,
         }
+    }
+
+    /// Closest point on the already-inset portal segment to the bot's XY
+    /// position. This is the same useful property as
+    /// CNavArea::ComputeClosestPointInPortal: approach the opening where the
+    /// bot actually is, rather than always aiming at the portal midpoint.
+    pub(crate) fn closest_point(&self, position: SpawnAiVec3) -> SpawnAiVec3 {
+        let fraction = self.closest_fraction(position);
+        let mut point = self.point_at_fraction(fraction);
+        point.x -= self.normal_x * TARGET_CROSSING_OFFSET;
+        point.y -= self.normal_y * TARGET_CROSSING_OFFSET;
+        point
+    }
+
+    /// Aim through the opening, not at the portal boundary itself. The target
+    /// remains on the destination side to prevent boundary oscillation.
+    pub(crate) fn steering_target(&self, position: SpawnAiVec3) -> SpawnAiVec3 {
+        self.point_at_fraction(self.closest_fraction(position))
     }
 
     /// True only after the bot's centre has crossed the portal plane through
@@ -159,6 +174,53 @@ impl RouteCorridor {
     }
 }
 
+/// A point the engine adapter should hull-sweep before committing to a
+/// portal lane. The parameter is normalized along the already-inset opening.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PortalProbeTarget {
+    pub(crate) portal_fraction: f32,
+    pub(crate) position: SpawnAiVec3,
+}
+
+/// Collision result supplied by the engine adapter for one portal lane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PortalSweepResult {
+    pub(crate) portal_fraction: f32,
+    pub(crate) trace_fraction: f32,
+    pub(crate) start_solid: bool,
+    pub(crate) all_solid: bool,
+}
+
+impl PortalSweepResult {
+    fn is_clear(self) -> bool {
+        self.portal_fraction.is_finite()
+            && (0.0..=1.0).contains(&self.portal_fraction)
+            && self.trace_fraction.is_finite()
+            && (0.0..=1.0).contains(&self.trace_fraction)
+            && !self.start_solid
+            && !self.all_solid
+            && self.trace_fraction >= MIN_PORTAL_SWEEP_CLEARANCE
+    }
+}
+
+/// Result of selecting a lane through the current portal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PortalSteeringStatus {
+    ClearLane,
+    NoClearLane,
+}
+
+/// Target selection is always a movement target. When no probe is clear, the
+/// normal portal target is returned so collision uncertainty never becomes an
+/// unconditional stop command.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PortalSteeringTarget {
+    pub(crate) position: SpawnAiVec3,
+    pub(crate) portal_fraction: f32,
+    pub(crate) trace_fraction: f32,
+    pub(crate) status: PortalSteeringStatus,
+}
+
 /// Stateful route cursor. It does not infer progress from nearest-area
 /// snapping: ordinary transitions advance through portal-plane crossing.
 /// Degenerate vertical portals require explicit destination-area confirmation.
@@ -166,6 +228,7 @@ impl RouteCorridor {
 pub(crate) struct PortalFollower {
     corridor: RouteCorridor,
     next_portal: usize,
+    selected_portal_fraction: Option<f32>,
 }
 
 impl PortalFollower {
@@ -173,6 +236,7 @@ impl PortalFollower {
         Self {
             corridor,
             next_portal: 0,
+            selected_portal_fraction: None,
         }
     }
 
@@ -208,7 +272,117 @@ impl PortalFollower {
             self.next_portal += 1;
             advanced += 1;
         }
+        if advanced > 0 {
+            self.selected_portal_fraction = None;
+        }
         advanced
+    }
+
+    /// Generate a bounded set of points along the safe portal opening.
+    /// The engine adapter traces a player hull from the current origin to each
+    /// point. The endpoints stay inside the already-inset opening.
+    pub(crate) fn clearance_probe_targets(&self) -> Vec<PortalProbeTarget> {
+        let Some(portal) = self.active_portal() else {
+            return Vec::new();
+        };
+
+        let mut targets = Vec::with_capacity(PORTAL_CLEARANCE_PROBE_COUNT);
+        for index in 0..PORTAL_CLEARANCE_PROBE_COUNT {
+            let fraction = (index as f32 + 1.0)
+                / (PORTAL_CLEARANCE_PROBE_COUNT as f32 + 1.0);
+            targets.push(PortalProbeTarget {
+                portal_fraction: fraction,
+                position: portal.point_at_fraction(fraction),
+            });
+        }
+        targets
+    }
+
+    /// Select the safest reachable lane through the active portal.
+    ///
+    /// The nearest usable lane is preferred; better trace clearance can justify
+    /// a modest lateral detour. The previous lane is retained while it remains
+    /// clear and is within a small score margin of the new best lane, avoiding
+    /// left/right oscillation when two neighboring traces are nearly equal.
+    ///
+    /// If every probe is blocked or invalid, return the ordinary portal target
+    /// instead of stopping. The progress/recovery policy can then decide what
+    /// to do if the bot genuinely cannot traverse the obstruction.
+    pub(crate) fn select_clearance_aware_target(
+        &mut self,
+        position: SpawnAiVec3,
+        sweeps: &[PortalSweepResult],
+    ) -> Option<PortalSteeringTarget> {
+        let portal = self.active_portal()?;
+        let preferred_fraction = portal.closest_fraction(position);
+        let fallback = portal.steering_target(position);
+
+        let dx = portal.right.x - portal.left.x;
+        let dy = portal.right.y - portal.left.y;
+        let opening_width = (dx * dx + dy * dy).sqrt();
+
+        let mut best: Option<(PortalSteeringTarget, f32)> = None;
+        let mut previous: Option<(PortalSteeringTarget, f32)> = None;
+
+        for sweep in sweeps {
+            if !sweep.is_clear() {
+                continue;
+            }
+
+            let fraction = sweep.portal_fraction;
+            let target = portal.point_at_fraction(fraction);
+            let dx = target.x - position.x;
+            let dy = target.y - position.y;
+            let dz = target.z - position.z;
+            let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+            if !distance.is_finite() {
+                continue;
+            }
+
+            let lateral_detour = (fraction - preferred_fraction).abs() * opening_width;
+            let score = distance + lateral_detour * 0.75
+                - (sweep.trace_fraction - MIN_PORTAL_SWEEP_CLEARANCE) * 8.0;
+
+            let candidate = PortalSteeringTarget {
+                position: target,
+                portal_fraction: fraction,
+                trace_fraction: sweep.trace_fraction,
+                status: PortalSteeringStatus::ClearLane,
+            };
+
+            if self
+                .selected_portal_fraction
+                .map(|selected| (selected - fraction).abs() <= 0.001)
+                .unwrap_or(false)
+            {
+                previous = Some((candidate, score));
+            }
+
+            if best.map(|(_, best_score)| score < best_score).unwrap_or(true) {
+                best = Some((candidate, score));
+            }
+        }
+
+        let Some((best_target, best_score)) = best else {
+            self.selected_portal_fraction = None;
+            return Some(PortalSteeringTarget {
+                position: fallback,
+                portal_fraction: preferred_fraction,
+                trace_fraction: 0.0,
+                status: PortalSteeringStatus::NoClearLane,
+            });
+        };
+
+        let selected = match previous {
+            Some((previous_target, previous_score))
+                if previous_score <= best_score + PORTAL_TARGET_HYSTERESIS =>
+            {
+                previous_target
+            }
+            _ => best_target,
+        };
+        self.selected_portal_fraction = Some(selected.portal_fraction);
+        Some(selected)
     }
 
     /// The directed edge represented by the active portal.
@@ -592,6 +766,219 @@ mod tests {
         assert_eq!(follower.advance(vec3(0.0, 0.0, 96.0), None), 0);
         assert_eq!(follower.advance(vec3(0.0, 0.0, 96.0), Some(20)), 1);
         assert!(follower.is_complete());
+    }
+
+    #[test]
+    fn clearance_probe_targets_are_bounded_and_stay_inside_the_safe_opening() {
+        let corridor = RouteCorridor::new(
+            vec![10, 20],
+            vec![portal(
+                10,
+                20,
+                vec3(100.0, 0.0, 0.0),
+                vec3(100.0, -50.0, 0.0),
+                vec3(100.0, 50.0, 0.0),
+            )],
+        )
+        .expect("valid corridor");
+        let follower = PortalFollower::new(corridor);
+
+        let probes = follower.clearance_probe_targets();
+        assert_eq!(probes.len(), PORTAL_CLEARANCE_PROBE_COUNT);
+        assert!(probes.first().unwrap().portal_fraction > 0.0);
+        assert!(probes.last().unwrap().portal_fraction < 1.0);
+        assert!(probes.iter().all(|probe| {
+            (probe.position.x - 132.0).abs() < 0.001
+                && probe.position.y >= -50.0
+                && probe.position.y <= 50.0
+        }));
+    }
+
+    #[test]
+    fn collision_aware_target_chooses_a_clear_lane_when_center_is_blocked() {
+        let corridor = RouteCorridor::new(
+            vec![10, 20],
+            vec![portal(
+                10,
+                20,
+                vec3(100.0, 0.0, 0.0),
+                vec3(100.0, -60.0, 0.0),
+                vec3(100.0, 60.0, 0.0),
+            )],
+        )
+        .expect("valid corridor");
+        let mut follower = PortalFollower::new(corridor);
+
+        let target = follower
+            .select_clearance_aware_target(
+                vec3(40.0, 0.0, 0.0),
+                &[
+                    PortalSweepResult { portal_fraction: 0.50, trace_fraction: 0.20, start_solid: false, all_solid: false },
+                    PortalSweepResult { portal_fraction: 0.35, trace_fraction: 0.98, start_solid: false, all_solid: false },
+                    PortalSweepResult { portal_fraction: 0.65, trace_fraction: 0.96, start_solid: false, all_solid: false },
+                ],
+            )
+            .expect("active portal");
+        assert_eq!(target.status, PortalSteeringStatus::ClearLane);
+        assert_eq!(target.portal_fraction, 0.35);
+        assert!((target.position.y - (-18.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn collision_aware_target_keeps_previous_lane_within_hysteresis_margin() {
+        let corridor = RouteCorridor::new(
+            vec![10, 20],
+            vec![portal(
+                10,
+                20,
+                vec3(100.0, 0.0, 0.0),
+                vec3(100.0, -100.0, 0.0),
+                vec3(100.0, 100.0, 0.0),
+            )],
+        )
+        .expect("valid corridor");
+        let mut follower = PortalFollower::new(corridor);
+
+        let first = follower
+            .select_clearance_aware_target(
+                vec3(40.0, -45.0, 0.0),
+                &[PortalSweepResult {
+                    portal_fraction: 0.25, trace_fraction: 0.95,
+                    start_solid: false, all_solid: false,
+                }],
+            )
+            .unwrap();
+        assert_eq!(first.portal_fraction, 0.25);
+
+        let second = follower
+            .select_clearance_aware_target(
+                vec3(40.0, -45.0, 0.0),
+                &[
+                    PortalSweepResult {
+                        portal_fraction: 0.25, trace_fraction: 0.93,
+                        start_solid: false, all_solid: false,
+                    },
+                    PortalSweepResult {
+                        portal_fraction: 0.30, trace_fraction: 0.99,
+                        start_solid: false, all_solid: false,
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(second.portal_fraction, 0.25);
+    }
+
+    #[test]
+    fn collision_aware_target_changes_lane_when_previous_lane_becomes_blocked() {
+        let corridor = RouteCorridor::new(
+            vec![10, 20],
+            vec![portal(
+                10,
+                20,
+                vec3(100.0, 0.0, 0.0),
+                vec3(100.0, -100.0, 0.0),
+                vec3(100.0, 100.0, 0.0),
+            )],
+        )
+        .expect("valid corridor");
+        let mut follower = PortalFollower::new(corridor);
+
+        follower.select_clearance_aware_target(
+            vec3(40.0, -45.0, 0.0),
+            &[PortalSweepResult {
+                portal_fraction: 0.25, trace_fraction: 0.99,
+                start_solid: false, all_solid: false,
+            }],
+        );
+        let target = follower
+            .select_clearance_aware_target(
+                vec3(40.0, -45.0, 0.0),
+                &[
+                    PortalSweepResult {
+                        portal_fraction: 0.25, trace_fraction: 0.10,
+                        start_solid: false, all_solid: false,
+                    },
+                    PortalSweepResult {
+                        portal_fraction: 0.50, trace_fraction: 0.99,
+                        start_solid: false, all_solid: false,
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(target.portal_fraction, 0.50);
+    }
+
+    #[test]
+    fn collision_aware_target_falls_back_to_route_target_when_every_probe_is_blocked() {
+        let corridor = RouteCorridor::new(
+            vec![10, 20],
+            vec![portal(
+                10,
+                20,
+                vec3(100.0, 0.0, 0.0),
+                vec3(100.0, -30.0, 0.0),
+                vec3(100.0, 30.0, 0.0),
+            )],
+        )
+        .expect("valid corridor");
+        let mut follower = PortalFollower::new(corridor);
+        let position = vec3(40.0, 12.0, 0.0);
+        let fallback = follower.target(position, vec3(200.0, 0.0, 0.0));
+        let target = follower
+            .select_clearance_aware_target(
+                position,
+                &[
+                    PortalSweepResult {
+                        portal_fraction: 0.25, trace_fraction: 0.4,
+                        start_solid: false, all_solid: false,
+                    },
+                    PortalSweepResult {
+                        portal_fraction: 0.75, trace_fraction: 1.0,
+                        start_solid: true, all_solid: false,
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(target.status, PortalSteeringStatus::NoClearLane);
+        assert!((target.position.x - fallback.x).abs() < 0.001);
+        assert!((target.position.y - fallback.y).abs() < 0.001);
+    }
+
+    #[test]
+    fn collision_aware_target_ignores_invalid_and_out_of_range_sweep_results() {
+        let corridor = RouteCorridor::new(
+            vec![10, 20],
+            vec![portal(
+                10,
+                20,
+                vec3(100.0, 0.0, 0.0),
+                vec3(100.0, -30.0, 0.0),
+                vec3(100.0, 30.0, 0.0),
+            )],
+        )
+        .expect("valid corridor");
+        let mut follower = PortalFollower::new(corridor);
+
+        let target = follower
+            .select_clearance_aware_target(
+                vec3(40.0, 0.0, 0.0),
+                &[
+                    PortalSweepResult {
+                        portal_fraction: f32::NAN, trace_fraction: 1.0,
+                        start_solid: false, all_solid: false,
+                    },
+                    PortalSweepResult {
+                        portal_fraction: 0.5, trace_fraction: f32::INFINITY,
+                        start_solid: false, all_solid: false,
+                    },
+                    PortalSweepResult {
+                        portal_fraction: 0.5, trace_fraction: 0.91,
+                        start_solid: false, all_solid: false,
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(target.status, PortalSteeringStatus::NoClearLane);
     }
 
     #[test]
