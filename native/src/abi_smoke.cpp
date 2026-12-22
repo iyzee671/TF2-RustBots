@@ -102,6 +102,7 @@ int main() {
         || action.up_move != 0.0f
         || action.buttons_mask != (1ull << 1)
         || action.buttons != (1ull << 1)
+        || action.navigation_debug_reason != SPAWN_AI_DEBUG_MOVING
         || std::abs(action.view_angles.y) > 0.001f) {
         std::cerr << "Rust did not return the expected first route-following action\n";
         return 3;
