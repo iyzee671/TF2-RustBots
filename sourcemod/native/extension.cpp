@@ -687,6 +687,18 @@ bool TF2RustBotsExtension::BuildNavigationSnapshot() noexcept {
             if (attributes & NAV_MESH_OBSTACLE_TOP) {
                 snapshot.flags |= SPAWN_AI_NAV_OBSTACLE_TOP;
             }
+            if (attributes & NAV_MESH_NO_JUMP) {
+                snapshot.flags |= SPAWN_AI_NAV_NO_JUMP;
+            }
+            if (attributes & NAV_MESH_STAIRS) {
+                snapshot.flags |= SPAWN_AI_NAV_STAIRS;
+            }
+            if (attributes & NAV_MESH_AVOID) {
+                snapshot.flags |= SPAWN_AI_NAV_AVOID;
+            }
+            if (attributes & NAV_MESH_PRECISE) {
+                snapshot.flags |= SPAWN_AI_NAV_PRECISE;
+            }
             // Do not bake IsBlocked() into this per-map cache: doors,
             // func_nav_blockers and TF round-state can change at runtime.
             // A live blocked-area overlay will be added in a later milestone.
