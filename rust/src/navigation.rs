@@ -232,6 +232,28 @@ impl NavGraph {
         self.edge_count
     }
 
+    /// Measure distance from a position to an area's axis-aligned footprint
+    /// and centre-height plane. Used by route-following hysteresis to avoid
+    /// snapping down to an overlapping floor while the bot is on stairs.
+    pub(crate) fn area_distance(
+        &self,
+        area_id: u32,
+        position: crate::abi::SpawnAiVec3,
+    ) -> Option<f32> {
+        let &index = self.area_index.get(&area_id)?;
+        let node = &self.nodes[index];
+        let outside_x = (position.x - node.center.x).abs() - node.half_width;
+        let outside_y = (position.y - node.center.y).abs() - node.half_depth;
+        let dx = outside_x.max(0.0);
+        let dy = outside_y.max(0.0);
+        let dz = position.z - node.center.z;
+        let distance_squared = dx * dx + dy * dy + dz * dz;
+        if !distance_squared.is_finite() {
+            return None;
+        }
+        Some(distance_squared.sqrt())
+    }
+
     /// Resolve a world-space position to the closest area footprint.
     ///
     /// The current ABI stores axis-aligned XY half-extents plus the area's
