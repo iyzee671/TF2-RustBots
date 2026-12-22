@@ -16,12 +16,12 @@ This repository is intentionally separate from the original SourcePawn-only impl
     │ C++ SourceMod extension                      │
     │ client validation · player snapshots         │
     │ TF2 navmesh extraction · immutable map cache │
-    │ registration · action checks                 │
+    │ command-action validation and application     │
     └──────────────────────┬───────────────────────┘
                            │ stable C ABI
     ┌──────────────────────▼───────────────────────┐
     │ Rust AI core                                 │
-    │ owned nav graph · bounded A* · decisions    │
+    │ owned nav graph · bounded A* · route control │
     │ combat · memory · class and objective logic  │
     └──────────────────────────────────────────────┘
 
@@ -35,7 +35,7 @@ The extension reads TF2's loaded `TheNavAreas` vector and copies each area's ID,
 
 Rust validates the copied records, creates a graph containing only Rust-owned data, and caches it by map generation. The graph builder rejects duplicate/zero IDs, invalid geometry, out-of-range or overlapping connection spans, unknown neighbours, and invalid costs. A deterministic weighted A* search is implemented with an expansion limit. Its heuristic is the Euclidean distance between area centres; the first native edge cost is the same centre-to-centre distance.
 
-This is deliberately a **static geometry/connectivity snapshot**. Dynamic blockers, door state, team-specific restrictions, spawn/setup-gate semantics, ladder traversal actions, resumable searches, and movement execution are not included yet. No engine call is made from the A* search, and no engine-owned pointer crosses the ABI.
+This is deliberately a **static geometry/connectivity snapshot**. Dynamic blockers, door state, team-specific restrictions, spawn/setup-gate semantics, ladder traversal actions, and resumable searches are not included yet. No engine call is made from the A* search, and no engine-owned pointer crosses the ABI.
 
 ## Current milestone
 
@@ -50,17 +50,23 @@ The repository includes:
 - C++ loaded-navmesh lookup and immutable per-map POD snapshot caching;
 - Rust-owned nav graph construction, validation, nearest-area snapping, and bounded deterministic A*;
 - a versioned C ABI path-query function and C++ bridge;
-- a read-only `sm_rustbots_path` diagnostic command;
-- Windows and Linux CI for Rust tests, a linked route-query ABI smoke test, and SourceMod extension compilation/linking.
+- Rust-owned per-bot route state and portal-based movement actions;
+- SourceMod `goto` / `stop` goal commands and a read-only `sm_rustbots_path` diagnostic;
+- Windows and Linux CI for Rust tests, a linked route-following ABI smoke test, and SourceMod extension compilation/linking.
 
 ### Stage 4C — diagnostic route queries
 
 A read-only native route query starts from a managed bot's current `IPlayerInfo` origin and accepts a world-space goal. Rust snaps both positions to the nearest cached axis-aligned nav-area footprint within a caller-supplied distance, then runs the existing bounded A* search. It returns an ordered list of nav-area IDs plus the resolved start and goal area IDs. A zero-bot world update synchronizes the current map graph before the query, so the admin command does not depend on the next bot command tick.
 
-The `sm_rustbots_path` command exposes this for diagnostics. It has a fixed 512-unit snap distance, an 8,192-expansion budget and a 512-area output buffer. It reports the route to the invoking console and **never modifies movement, buttons, view angles or bot commands**. This milestone verifies route queries independently of locomotion.
+The `sm_rustbots_path` command exposes this for diagnostics. It has a fixed 512-unit snap distance, an 8,192-expansion budget and a 512-area output buffer. It reports the route to the invoking console and **never modifies movement, buttons, view angles or bot commands**. The first live route query succeeded on the user's TF2 listen server: area 2 to area 162 over 34 areas.
 
-The AI update still returns neutral actions with `flags == 0`. The command pipeline does not move, aim, fire or otherwise alter the bot's user command. Live navmesh extraction is already verified; live route-query testing is the remaining check for Stage 4C.
+### Stage 4D — controlled route following
 
+The admin interface now supports `sm_rustbots_goto <bot_client> <x> <y> <z>` and `sm_rustbots_stop <bot_client>`. C++ stores the active destination with the managed bot registration and passes it with each native player snapshot. Rust owns each bot's navigation state, computes an A* route when a goal is assigned, and advances through the route as the bot enters subsequent nav areas.
+
+For each transition Rust uses the extracted connection portal, with a small offset into the next area so the bot doesn't aim to stop on the shared boundary. If the bot enters an area outside its route, Rust attempts a new route from that area. Movement and yaw are returned as ordinary action records; SourcePawn applies only those flagged fields to `OnPlayerRunCmd`. A destination within the arrival tolerance produces zero movement, and clearing a goal also produces a stop action.
+
+This is intentionally a first locomotion pass: it uses a fixed 300-unit forward command, immediate yaw alignment, and ordinary walking transitions. It does not yet implement jumping, ladders, crouch traversal, class-specific speed/dodge behavior, dynamic blockers, collision-aware steering, or stuck recovery. No buttons, firing, weapon selection, or combat behavior are applied.
 ## SourceMod extension API compatibility
 
 The tested SourceMod runtime accepts extension API version 8. Build against AlliedModders' 1.12-dev SDK branch. Newer SDK master declares API version 11 and is rejected by this runtime.
@@ -96,17 +102,19 @@ Copy `sourcemod/gamedata/tf2_rustbots.txt` to `tf/addons/sourcemod/gamedata/tf2_
 Compile both plugins from `sourcemod/scripting/` with SourceMod's `spcomp.exe` and the local `sourcemod/scripting/include` directory:
 
 - `tf2_rustbots_status.sp` — minimal extension/Rust ABI status check.
-- `tf2_rustbots.sp` — fake-client lifecycle and native snapshot pipeline.
+- `tf2_rustbots.sp` — fake-client lifecycle, route diagnostics, movement goal commands and the native snapshot/action pipeline.
 
 The `tf2_rustbots.inc` include declares the extension dependency and native interfaces. Place the compiled `.smx` files under `tf/addons/sourcemod/plugins/`.
 
-Compile the plugin after updating the repository so the `sm_rustbots_path` command and route-query native declaration are included.
+Compile the plugin after updating the repository so the `sm_rustbots_path`, `sm_rustbots_goto` and `sm_rustbots_stop` commands and updated native declarations are included.
 
 ## Test commands
 
     sm_rustbots_add
     sm_rustbots_status
     sm_rustbots_path <bot_client> <goal_x> <goal_y> <goal_z>
+    sm_rustbots_goto <bot_client> <goal_x> <goal_y> <goal_z>
+    sm_rustbots_stop <bot_client>
     sm_rustbots_remove
 
 The first command creates one RED Scout fake client. While it is in-game, the C++ extension reads its native player state through `IPlayerInfo` and forwards an immutable snapshot to Rust. The first successful bot tick after nav data is available also triggers the one-time-per-map navmesh copy and Rust graph build.
@@ -124,7 +132,7 @@ To query a route, use the bot's client index shown by `sm_rustbots_status` and s
 
 The example coordinates are placeholders; choose a goal point on the current map. A successful response prints the resolved start/goal area IDs and the ordered route area IDs. Status 6 means the Rust graph is not cached for this map, 7 means the start or goal could not be snapped within 512 units, 8 means no route exists, 9 means the 8,192-expansion budget was reached, and 3 means the route exceeds the 512-area diagnostic output buffer.
 
-The command is diagnostic only. The remove command kicks only bots created by this plugin. Plugin unload and map end also clean up project-owned bots. The Rust core still returns neutral actions; no movement or aiming is applied.
+The `path` command is diagnostic only. To move a bot, assign a destination with `goto`; use `stop` to clear it. Test with one bot and a nearby destination on the same floor first. The first locomotion pass does not jump, climb ladders, crouch, or recover from being physically stuck. The remove command kicks only bots created by this plugin. Plugin unload and map end also clean up project-owned bots.
 
 ## Migration principles
 
@@ -152,8 +160,11 @@ The command is diagnostic only. The remove command kicks only bots created by th
 | Native TF2 navmesh extraction and extension build | Windows and Linux CI compile/link pass; live-tested: 1,200 areas and 5,273 walking connections copied |
 | Live navmesh graph acceptance in Rust | Live-tested: two managed bots continued receiving updates after graph ingestion |
 | Rust nearest-area snapping and route-query FFI | Implemented; Rust unit tests and linked C++/Rust smoke test cover successful routes, snap failures, and expansion limits |
-| SourceMod read-only route diagnostic command | Implemented; live TF2 route query pending |
-| Actual movement and combat actions | Not started |
+| SourceMod read-only route diagnostic command | Live-tested: route from area 2 to area 162 over 34 areas |
+| Rust portal-based per-bot route following | Implemented; unit tests cover movement output, route progression and stop behavior |
+| SourcePawn movement action application and goto/stop commands | Implemented; live TF2 locomotion test pending |
+| Jumping, ladders, class-specific movement and stuck recovery | Not started |
+| Combat actions | Not started |
 
 ## Related project
 
