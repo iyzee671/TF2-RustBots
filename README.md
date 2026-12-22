@@ -52,6 +52,7 @@ The repository includes:
 - a versioned C ABI path-query function and C++ bridge;
 - Rust-owned per-bot route state and portal-based movement actions;
 - grounded single-jump actions for navmesh transitions marked as jump-required;
+- grounded jump retries when movement is stuck, followed by the existing alternate-edge reroute fallback;
 - SourceMod `goto` / `stop` goal commands and a read-only `sm_rustbots_path` diagnostic;
 - Windows and Linux CI for Rust tests, a linked route-following ABI smoke test, and SourceMod extension compilation/linking.
 
@@ -67,7 +68,7 @@ The admin interface now supports `sm_rustbots_goto <bot_client> <x> <y> <z>` and
 
 For each transition Rust uses the extracted connection portal, with a small offset into the next area so the bot doesn't aim to stop on the shared boundary. If the bot enters an area outside its route, Rust attempts a new route from that area. Movement and yaw are returned as ordinary action records; SourcePawn applies only those flagged fields to `OnPlayerRunCmd`. A destination within the arrival tolerance produces zero movement, and clearing a goal also produces a stop action.
 
-The first locomotion pass uses a fixed 300-unit forward command, immediate yaw alignment, and ordinary walking transitions. It also detects lack of world-space progress: after 0.85 seconds without moving at least 16 units, Rust excludes the current directed nav transition and runs A* again to find another route. The excluded transition remains avoided for that bot's current goal. If no alternate route exists, the bot stops rather than pushing indefinitely into the obstruction. This is a graph-level recovery heuristic, not a physical hull trace; it can route around a prop only when the static navmesh contains an alternate corridor. Initial jump traversal is covered separately in Stage 4E. Ladders, crouch traversal, class-specific speed/dodge behavior, collision-aware steering, dynamic blockers and combat behavior remain outside this milestone.
+The first locomotion pass uses a fixed 300-unit forward command, immediate yaw alignment, and ordinary walking transitions. It detects lack of world-space progress after 0.85 seconds without moving at least 16 units. Recovery now sends a one-command jump pulse when the bot is grounded, while preserving forward movement; it retries on a later stuck interval, up to two pulses per blockage. If the bot is still stuck after both attempts, Rust excludes the current directed nav transition and runs A* again to find another route. The excluded transition remains avoided for that bot's current goal, and the bot stops if no alternate route exists. This is a graph-level heuristic, not physical hull-trace steering; it can route around a prop only when the static navmesh contains an alternate corridor. Jump hints for navmesh transitions are covered separately in Stage 4E, and stuck-triggered jumping is detailed in Stage 4F. Ladders, crouch traversal, class-specific speed/dodge behavior, collision-aware steering, dynamic blockers and combat behavior remain outside this milestone.
 ### Stage 4E — jump traversal from navmesh edge discontinuities
 
 Version 0.8.0 introduced grounded single-jump button actions for areas explicitly marked `NAV_MESH_JUMP`. Live testing on Harvest showed that this was insufficient for the red top balcony: the ground and balcony are connected in the navmesh, but the window opening itself has no navmesh area and the relevant connected areas are not necessarily marked with that area attribute.
@@ -77,6 +78,13 @@ Version 0.9.0 therefore classifies directed nav connections using the vertical h
 When the bot is within 64 world units of the portal and SourcePawn reports it grounded, Rust returns a one-command `IN_JUMP` pulse. The per-bot route state records the attempted directed transition so it does not continuously hold or reissue jump while approaching it. SourcePawn supplies grounded state through `GetEntityFlags(client) & FL_ONGROUND` and applies the returned button mask through `OnPlayerRunCmd`. The C ABI layout remains unchanged; the existing nav-connection flags field is reused.
 
 This remains basic single-jump traversal: Scout double-jumps, drops, ladders, crouch traversal, trajectory planning and dynamic obstacle detection are not implemented. The new edge-height classification and button action are covered by Rust and linked ABI smoke tests; live Harvest verification is pending.
+
+
+### Stage 4F — jump-first stuck recovery
+
+Version 0.10.0 changes the stuck response so bots try to jump the obstruction before abandoning the current navmesh connection. After 0.85 seconds without at least 16 units of world-space progress, Rust sends a one-command `IN_JUMP` pulse if the bot is grounded, while keeping the 300-unit forward movement command active. If the bot remains stuck, it can make a second jump attempt at the next stuck interval. If both attempts fail, the existing directed-edge blacklist and A* alternate-route recovery runs. When the bot is airborne at a stuck check, the jump is deferred until a later grounded check. Actual movement resets the attempt count.
+
+This jump is unconditional with respect to nav-area jump attributes and portal height: it is an obstacle-recovery action, not a prediction that the nav connection requires a jump. The fallback reroute prevents bots from repeatedly jumping forever at an obstruction they cannot clear. The Rust tests cover both jump attempts, preservation of forward movement, the reroute fallback, and waiting for grounded state. Live testing is pending. The first recommended Harvest test is a goal point under the terrace, which isolates ordinary stuck recovery from the more complex balcony/window traversal.
 
 ## SourceMod extension API compatibility
 
@@ -143,7 +151,7 @@ To query a route, use the bot's client index shown by `sm_rustbots_status` and s
 
 The example coordinates are placeholders; choose a goal point on the current map. A successful response prints the resolved start/goal area IDs and the ordered route area IDs. Status 6 means the Rust graph is not cached for this map, 7 means the start or goal could not be snapped within 512 units, 8 means no route exists, 9 means the 8,192-expansion budget was reached, and 3 means the route exceeds the 512-area diagnostic output buffer.
 
-The `path` command is diagnostic only. To move a bot, assign a destination with `goto`; use `stop` to clear it. Test with one bot and a nearby destination on the same floor first. The first locomotion pass does not jump, climb ladders, crouch, or recover from being physically stuck. The remove command kicks only bots created by this plugin. Plugin unload and map end also clean up project-owned bots.
+The `path` command is diagnostic only. To move a bot, assign a destination with `goto`; use `stop` to clear it. Test with one bot and a nearby destination on the same floor first. The current locomotion pass supports ordinary walking, navmesh-hinted single jumps, and up to two grounded jump retries before stuck-route rerouting. It still does not climb ladders, crouch, use Scout double-jump, or perform physical collision-aware steering. The remove command kicks only bots created by this plugin. Plugin unload and map end also clean up project-owned bots.
 
 ## Migration principles
 
@@ -173,9 +181,10 @@ The `path` command is diagnostic only. To move a bot, assign a destination with 
 | Rust nearest-area snapping and route-query FFI | Implemented; Rust unit tests and linked C++/Rust smoke test cover successful routes, snap failures, and expansion limits |
 | SourceMod read-only route diagnostic command | Live-tested: route from area 2 to area 162 over 34 areas |
 | Rust portal-based per-bot route following | Implemented; unit tests cover movement output, route progression and stop behavior |
-| Progress-based stuck detection and alternate-edge rerouting | Implemented; Rust tests verify that a stalled portal is excluded and an alternate route is selected |
+| Progress-based stuck detection, jump-first recovery and alternate-edge rerouting | Implemented in 0.10.0; Rust tests cover two grounded jump attempts before edge blacklisting and A* fallback |
 | SourcePawn movement action application and goto/stop commands | Live-tested: ordinary walking and stuck rerouting |
 | Grounded single-jump traversal for jump-marked areas and upward navmesh edge discontinuities | Implemented in 0.9.0; Rust and ABI smoke tests added; live test pending |
+| Jump-first stuck recovery | Implemented in 0.10.0; Rust tests pass in CI; live Harvest test pending (terrace-underpoint recommended) |
 | Physical obstacle avoidance / trace-based steering | Not implemented; current recovery reroutes over alternate navmesh connections only |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
