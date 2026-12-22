@@ -824,7 +824,7 @@ void DrawPathBeam(const float start[3], const float end[3], const int color[4])
         0.0,
         color,
         0);
-    TE_SendToAllInRange(start, RangeType_Visibility);
+    TE_SendToAll();
 }
 
 #define TF2RB_LOCAL_AVOIDANCE_INTERVAL 0.12
