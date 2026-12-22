@@ -415,6 +415,7 @@ cell_t Native_TickBot(
     cell_t *sideMoveCell = nullptr;
     cell_t *upMoveCell = nullptr;
     cell_t *yawCell = nullptr;
+    cell_t *movementYawCell = nullptr;
     cell_t *buttonMaskCell = nullptr;
     cell_t *buttonValuesCell = nullptr;
     cell_t *actionFlagsCell = nullptr;
@@ -425,10 +426,11 @@ cell_t Native_TickBot(
         || context->LocalToPhysAddr(params[8], &sideMoveCell) != SP_ERROR_NONE
         || context->LocalToPhysAddr(params[9], &upMoveCell) != SP_ERROR_NONE
         || context->LocalToPhysAddr(params[10], &yawCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[11], &buttonMaskCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[12], &buttonValuesCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[13], &actionFlagsCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[14], &debugReasonCell) != SP_ERROR_NONE) {
+        || context->LocalToPhysAddr(params[11], &movementYawCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[12], &buttonMaskCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[13], &buttonValuesCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[14], &actionFlagsCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[15], &debugReasonCell) != SP_ERROR_NONE) {
         return SPAWN_AI_STATUS_INVALID_ARGUMENT;
     }
 
@@ -436,6 +438,7 @@ cell_t Native_TickBot(
     *sideMoveCell = sp_ftoc(0.0f);
     *upMoveCell = sp_ftoc(0.0f);
     *yawCell = sp_ftoc(0.0f);
+    *movementYawCell = sp_ftoc(0.0f);
     *buttonMaskCell = 0;
     *buttonValuesCell = 0;
     *actionFlagsCell = 0;
@@ -456,6 +459,7 @@ cell_t Native_TickBot(
         *sideMoveCell = sp_ftoc(action.side_move);
         *upMoveCell = sp_ftoc(action.up_move);
         *yawCell = sp_ftoc(action.view_angles.y);
+        *movementYawCell = sp_ftoc(action.movement_yaw);
         if ((action.flags & SPAWN_AI_ACTION_SET_BUTTONS) != 0) {
             *buttonMaskCell = static_cast<cell_t>(action.buttons_mask);
             *buttonValuesCell = static_cast<cell_t>(action.buttons);
@@ -1498,6 +1502,7 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
         || !std::isfinite(action.view_angles.x)
         || !std::isfinite(action.view_angles.y)
         || !std::isfinite(action.view_angles.z)
+        || !std::isfinite(action.movement_yaw)
         || ((action.flags & SPAWN_AI_ACTION_SET_BUTTONS) != 0
             && ((action.buttons_mask & ~uint64_t{0xFFFFFFFFu}) != 0
                 || (action.buttons & ~action.buttons_mask) != 0))) {

@@ -44,6 +44,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 const BOT_NAV_SNAP_DISTANCE: f32 = 512.0;
 const BOT_NAV_MAX_EXPANSIONS: usize = 8192;
+const BOT_NAV_FALLBACK_MAX_EXPANSIONS: usize = 8192;
 const BOT_NAV_MOVE_SPEED: f32 = 300.0;
 const BOT_NAV_GOAL_TOLERANCE: f32 = 36.0;
 const BOT_NAV_STUCK_TIMEOUT_SECONDS: f64 = 0.45;
@@ -78,6 +79,7 @@ struct BotNavigationState {
     failed: bool,
     reached: bool,
     failure_reason: u32,
+    last_movement_yaw: Option<f32>,
 }
 
 #[derive(Default)]
@@ -412,11 +414,18 @@ impl SpawnAiContext {
         let yaw = if has_horizontal_target {
             dy.atan2(dx).to_degrees()
         } else {
-            player.eye_angles.y
+            state.last_movement_yaw.unwrap_or(player.eye_angles.y)
         };
+        let movement_yaw = normalize_yaw(yaw);
+        let previous_movement_yaw = state
+            .last_movement_yaw
+            .unwrap_or(player.eye_angles.y);
+        let speed_scale = turn_speed_scale(movement_yaw, previous_movement_yaw);
+        state.last_movement_yaw = Some(movement_yaw);
+
         action.flags = SPAWN_AI_ACTION_SET_MOVEMENT | SPAWN_AI_ACTION_SET_VIEW_ANGLES;
         action.forward_move = if has_horizontal_target {
-            BOT_NAV_MOVE_SPEED * turn_speed_scale(yaw, player.eye_angles.y)
+            BOT_NAV_MOVE_SPEED * speed_scale
         } else {
             0.0
         };
@@ -424,9 +433,10 @@ impl SpawnAiContext {
         action.up_move = 0.0;
         action.view_angles = abi::SpawnAiVec3 {
             x: player.eye_angles.x,
-            y: normalize_yaw(yaw),
+            y: movement_yaw,
             z: player.eye_angles.z,
         };
+        action.movement_yaw = movement_yaw;
 
         // A static navmesh can describe a portal as connected even when a
         // prop physically blocks the direct approach. Progress means getting
@@ -574,10 +584,11 @@ fn build_v2_follower(
     avoided_edges: &[(u32, u32)],
     user_id: u32,
 ) -> Option<PortalFollower> {
-    let path = match graph.find_path_avoiding_edges_with_preference(
+    let path = match graph.find_path_with_fallback(
         start_area_id,
         goal_area_id,
         BOT_NAV_MAX_EXPANSIONS,
+        BOT_NAV_FALLBACK_MAX_EXPANSIONS,
         avoided_edges,
         route_preference_for_user(user_id),
     ) {
@@ -778,8 +789,11 @@ fn action_for_bot_v2(
     } else {
         player.eye_angles.y
     };
-    let target_speed_scale = turn_speed_scale_v2(desired_yaw, player.eye_angles.y);
+    // Speed and steering response follow the previous movement heading, not
+    // the view yaw. Combat may rotate the view independently without braking
+    // or redirecting the navmesh movement vector.
     let initial_yaw = state.smoothed_yaw.unwrap_or(player.eye_angles.y);
+    let target_speed_scale = turn_speed_scale_v2(desired_yaw, initial_yaw);
     let smoothed_yaw = smooth_v2_yaw(initial_yaw, desired_yaw, steering_dt);
     let initial_speed_scale = state
         .smoothed_speed_scale
@@ -805,6 +819,7 @@ fn action_for_bot_v2(
         y: smoothed_yaw,
         z: player.eye_angles.z,
     };
+    action.movement_yaw = smoothed_yaw;
 
     let active_transition = state
         .follower
@@ -1065,11 +1080,13 @@ fn rebuild_bot_route(
     state: &mut BotNavigationState,
     start_area_id: u32,
 ) -> bool {
-    match graph.find_path_avoiding_edges(
+    match graph.find_path_with_fallback(
         start_area_id,
         state.goal_area_id,
         BOT_NAV_MAX_EXPANSIONS,
+        BOT_NAV_FALLBACK_MAX_EXPANSIONS,
         &state.avoided_edges,
+        0,
     ) {
         navigation::PathSearchResult::Found(route) if !route.is_empty() => {
             state.route = route;
@@ -1521,7 +1538,7 @@ mod tests {
 
     #[test]
     fn abi_version_is_expected() {
-        assert_eq!(spawn_ai_get_abi_version(), 2);
+        assert_eq!(spawn_ai_get_abi_version(), 3);
     }
 
     #[test]
@@ -1531,7 +1548,7 @@ mod tests {
         assert_eq!(size_of::<SpawnAiNavAreaSnapshot>(), 40);
         assert_eq!(size_of::<SpawnAiNavConnectionSnapshot>(), 32);
         assert_eq!(size_of::<abi::SpawnAiBotInput>(), 48);
-        assert_eq!(size_of::<SpawnAiAction>(), 64);
+        assert_eq!(size_of::<SpawnAiAction>(), 72);
     }
 
     #[test]

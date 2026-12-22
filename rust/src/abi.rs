@@ -3,7 +3,7 @@
 //! Keep field order, integer widths, pointer constness and repr(C) in sync
 //! with the header. Do not put Rust-owned containers or engine objects here.
 
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 pub const MAX_BOTS_PER_TICK: u32 = 64;
 pub const MAX_PLAYERS: u32 = 128;
 pub const MAX_NAV_AREAS: u32 = 65_536;
@@ -162,6 +162,7 @@ pub struct SpawnAiAction {
     pub side_move: f32,
     pub up_move: f32,
     pub view_angles: SpawnAiVec3,
+    pub movement_yaw: f32,
 }
 
 #[repr(C)]

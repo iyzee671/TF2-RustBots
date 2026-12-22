@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define SPAWN_AI_ABI_VERSION 2u
+#define SPAWN_AI_ABI_VERSION 3u
 #define SPAWN_AI_MAX_BOTS_PER_TICK 64u
 #define SPAWN_AI_MAX_PLAYERS 128u
 #define SPAWN_AI_MAX_NAV_AREAS 65536u
@@ -200,6 +200,8 @@ typedef struct SpawnAiAction {
     float side_move;
     float up_move;
     SpawnAiVec3 view_angles;
+    /* World-space heading used for movement; independent from view_angles. */
+    float movement_yaw;
 } SpawnAiAction;
 
 typedef struct SpawnAiFrameOutput {

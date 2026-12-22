@@ -1028,6 +1028,171 @@ impl NavGraph {
 
         PathSearchResult::NotFound
     }
+
+    /// Keep A* as the authoritative planner. Only when it exhausts its
+    /// expansion budget do we try a bounded greedy best-first search. The
+    /// fallback is not optimal, but can find a usable corridor when A* spends
+    /// its budget exploring a broad frontier.
+    pub(crate) fn find_path_with_fallback(
+        &self,
+        start_area_id: u32,
+        goal_area_id: u32,
+        primary_expansion_limit: usize,
+        fallback_expansion_limit: usize,
+        avoided_edges: &[(u32, u32)],
+        route_preference: i8,
+    ) -> PathSearchResult {
+        match self.find_path_avoiding_edges_with_preference(
+            start_area_id,
+            goal_area_id,
+            primary_expansion_limit,
+            avoided_edges,
+            route_preference,
+        ) {
+            PathSearchResult::ExpansionLimit => self.find_greedy_best_first_path(
+                start_area_id,
+                goal_area_id,
+                fallback_expansion_limit,
+                avoided_edges,
+                route_preference,
+            ),
+            primary_result => primary_result,
+        }
+    }
+
+    fn find_greedy_best_first_path(
+        &self,
+        start_area_id: u32,
+        goal_area_id: u32,
+        max_expansions: usize,
+        avoided_edges: &[(u32, u32)],
+        route_preference: i8,
+    ) -> PathSearchResult {
+        let Some(&start) = self.area_index.get(&start_area_id) else {
+            return PathSearchResult::NotFound;
+        };
+        let Some(&goal) = self.area_index.get(&goal_area_id) else {
+            return PathSearchResult::NotFound;
+        };
+        if self.nodes[start].flags & NAV_AREA_BLOCKED != 0
+            || self.nodes[goal].flags & NAV_AREA_BLOCKED != 0
+        {
+            return PathSearchResult::NotFound;
+        }
+        if start == goal {
+            return PathSearchResult::Found(vec![start_area_id]);
+        }
+        if max_expansions == 0 {
+            return PathSearchResult::ExpansionLimit;
+        }
+
+        let start_center = self.nodes[start].center;
+        let goal_center = self.nodes[goal].center;
+        let route_dx = goal_center.x - start_center.x;
+        let route_dy = goal_center.y - start_center.y;
+        let route_length = (route_dx * route_dx + route_dy * route_dy).sqrt();
+        let route_preference = route_preference.clamp(-1, 1);
+
+        let mut open = BinaryHeap::new();
+        let mut g_scores = vec![f32::INFINITY; self.nodes.len()];
+        let mut parents = vec![None; self.nodes.len()];
+        let mut sequence = 0u64;
+        let mut expansions = 0usize;
+
+        g_scores[start] = 0.0;
+        open.push(OpenEntry {
+            area_index: start,
+            g_score: 0.0,
+            f_score: start_center.distance(goal_center),
+            sequence,
+        });
+
+        while let Some(current) = open.pop() {
+            if current.g_score > g_scores[current.area_index] + COST_EPSILON {
+                continue;
+            }
+            if current.area_index == goal {
+                let mut path = Vec::new();
+                let mut cursor = goal;
+                path.push(self.nodes[cursor].id);
+                while cursor != start {
+                    let Some(parent) = parents[cursor] else {
+                        return PathSearchResult::NotFound;
+                    };
+                    cursor = parent;
+                    path.push(self.nodes[cursor].id);
+                }
+                path.reverse();
+                return PathSearchResult::Found(path);
+            }
+            if expansions >= max_expansions {
+                return PathSearchResult::ExpansionLimit;
+            }
+            expansions += 1;
+
+            for edge in &self.nodes[current.area_index].edges {
+                let next = edge.to;
+                let transition = (
+                    self.nodes[current.area_index].id,
+                    self.nodes[next].id,
+                );
+                if avoided_edges.contains(&transition)
+                    || edge.flags
+                        & (NAV_CONNECTION_UNTRAVERSABLE_UP
+                            | NAV_CONNECTION_UNTRAVERSABLE_DROP) != 0
+                    || self.nodes[next].flags & NAV_AREA_BLOCKED != 0
+                    || (next != goal
+                        && self.nodes[next].flags & NAV_AREA_OBSTACLE_TOP != 0)
+                {
+                    continue;
+                }
+
+                let mut transition_cost = edge.traversal_cost;
+                if self.transition_requires_jump(transition.0, transition.1) {
+                    transition_cost *= NAV_JUMP_COST_MULTIPLIER;
+                }
+                let area_cost = if self.nodes[next].flags & NAV_AREA_AVOID != 0 {
+                    transition_cost * NAV_AVOID_COST_MULTIPLIER
+                } else {
+                    transition_cost
+                };
+                let side_penalty = if route_length > 1.0 && route_preference != 0 {
+                    let next_center = self.nodes[next].center;
+                    let cross_track = route_dx * (next_center.y - start_center.y)
+                        - route_dy * (next_center.x - start_center.x);
+                    let lateral_offset = cross_track / route_length;
+                    let prefers_opposite_side = (route_preference > 0
+                        && lateral_offset < -NAV_ROUTE_SIDE_DEAD_ZONE)
+                        || (route_preference < 0
+                            && lateral_offset > NAV_ROUTE_SIDE_DEAD_ZONE);
+                    if prefers_opposite_side {
+                        NAV_ROUTE_SIDE_PREFERENCE_PENALTY
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
+                let tentative_g = current.g_score + area_cost * side_penalty;
+                if tentative_g + COST_EPSILON >= g_scores[next] {
+                    continue;
+                }
+
+                parents[next] = Some(current.area_index);
+                g_scores[next] = tentative_g;
+                sequence = sequence.wrapping_add(1);
+                open.push(OpenEntry {
+                    area_index: next,
+                    g_score: tentative_g,
+                    // Unlike A*, accumulated route cost does not affect the
+                    // greedy fallback's queue priority.
+                    f_score: self.nodes[next].center.distance(goal_center),
+                    sequence,
+                });
+            }
+        }
+        PathSearchResult::NotFound
+    }
 }
 
 fn triangle_area_2d(apex: Vec3, first: Vec3, second: Vec3) -> f32 {
@@ -1537,6 +1702,32 @@ mod tests {
         assert_eq!(
             graph.find_path(10, 40, 32),
             PathSearchResult::Found(vec![10, 20, 40])
+        );
+    }
+
+    #[test]
+    fn greedy_fallback_is_used_only_after_astar_hits_its_budget() {
+        let areas = [
+            area(10, 0, 1, 0.0, 0.0, 0),
+            area(20, 1, 1, 100.0, 0.0, 0),
+            area(30, 2, 1, 200.0, 0.0, 0),
+            area(40, 3, 0, 300.0, 0.0, 0),
+        ];
+        let connections = [
+            connection(10, 20, 100.0),
+            connection(20, 30, 100.0),
+            connection(30, 40, 100.0),
+        ];
+        let graph = NavGraph::from_snapshot(&areas, &connections)
+            .expect("valid fallback route graph");
+
+        assert_eq!(
+            graph.find_path_avoiding_edges_with_preference(10, 40, 1, &[], 0),
+            PathSearchResult::ExpansionLimit
+        );
+        assert_eq!(
+            graph.find_path_with_fallback(10, 40, 1, 8, &[], 0),
+            PathSearchResult::Found(vec![10, 20, 30, 40])
         );
     }
 

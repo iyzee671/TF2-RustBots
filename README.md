@@ -217,6 +217,42 @@ format string: SourcePawn's formatter does not accept the previous `%+`
 combination, which shifted the remaining format arguments and produced bogus
 flags values.
 
+### Stage 4S — independent movement, fallback routing and basic combat
+
+The C ABI is now version 3. Rust returns a world-space movement heading
+separately from view angles. SourcePawn converts that heading into forward and
+side command movement relative to the final view yaw, after the combat aim
+controller has had a chance to rotate the bot's view. Local hull avoidance
+still traces and corrects the route heading, but no longer turns the bot's
+view to match its movement. This allows bots to strafe toward a navmesh target
+while looking at an opponent.
+
+A* remains the primary route planner, including its traversal costs,
+preferred-route bias and temporary blocked-edge avoidance. Only when A*
+reaches its expansion limit does Rust run a bounded greedy best-first search
+as a secondary fallback. The fallback uses the same navmesh traversal rules
+and blocked-edge exclusions, but it does not promise A*'s optimal route cost.
+A* success and exhaustive no-path results are unchanged.
+
+The SourcePawn adapter adds an initial combat layer: every 0.20 seconds it
+searches for the nearest visible opposing player within 1,800 units, smoothly
+turns view yaw and pitch toward the target, and holds primary fire once aligned
+within 3 degrees. The `sm_rustbots_combat` ConVar defaults to enabled. This
+is deliberately a baseline aiming/firing controller, not class-specific combat:
+it does not yet predict projectile trajectories, lead moving targets, select
+weapons, dodge threats, use class abilities or implement Medic support. Enemy
+selection and visibility remain in SourcePawn until the Rust world snapshot is
+expanded to include the full player set.
+
+New bots choose whichever of RED or BLU currently has fewer players; ties are
+randomized. Each bot also receives a uniformly randomized TF2 class. This
+balances the teams as bots are added and replaces the previous RED Scout-only
+spawn configuration.
+
+The new ABI layout, planner fallback and SourcePawn command pipeline require
+automated compilation and live TF2 verification before their behavior should
+be treated as proven.
+
 ### Stage 4R — per-bot route variation and smoothed locomotion
 
 Navigation V2 now derives a stable route-side preference and safe portal-lane
