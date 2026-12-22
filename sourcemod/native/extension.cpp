@@ -289,19 +289,22 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
 
     const bool playerInfoConnected = playerInfo->IsConnected();
     const bool playerInfoPlayer = playerInfo->IsPlayer();
-    const bool playerInfoFake = playerInfo->IsFakeClient();
-    if (!playerInfoConnected || !playerInfoPlayer || !playerInfoFake) {
+
+    // Fake-client identity is already validated through SourceMod's
+    // IGamePlayer::IsFakeClient() above. TF2's IPlayerInfo implementation
+    // may report false here for SourceMod-created fake clients, so do not
+    // use this secondary flag to reject an otherwise valid player snapshot.
+    if (!playerInfoConnected || !playerInfoPlayer) {
         if (!registration.failureLogged) {
             registration.failureLogged = true;
             smutils->LogMessage(
                 myself,
                 "Snapshot rejected for client %d (userid %d): IPlayerInfo flags "
-                "connected=%d player=%d fake=%d",
+                "connected=%d player=%d (SourceMod fake-client validation passed)",
                 client,
                 registration.userId,
                 playerInfoConnected ? 1 : 0,
-                playerInfoPlayer ? 1 : 0,
-                playerInfoFake ? 1 : 0);
+                playerInfoPlayer ? 1 : 0);
         }
         return SPAWN_AI_STATUS_INVALID_DATA;
     }
