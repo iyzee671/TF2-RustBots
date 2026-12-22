@@ -47,6 +47,14 @@ The repository now includes:
 
 The Rust update remains deliberately neutral: it returns empty actions and does not control players. This milestone proves the extension-to-Rust load/link path; it does not yet create fake clients or interact with TF2 entities. Live-server load/unload and map-transition testing is still pending.
 
+## SourceMod extension API compatibility
+
+The currently targeted runtime reports a maximum extension API version of **8**. The project therefore builds against AlliedModders' `1.12-dev` SDK branch, which declares extension API version 8.
+
+Do not build this extension against SourceMod SDK `master` for this runtime: newer SDK headers declare extension API version 11 and SourceMod rejects the resulting binary as too new. The CI workflow checks the expected API constant before building.
+
+If the SourceMod runtime is upgraded or reports a different maximum extension API version, update the SDK branch deliberately and test against that runtime. Do not manually override `GetExtensionVersion()` to disguise an API mismatch.
+
 ## Build the ABI checks
 
 Requirements: Rust stable (rustup and cargo), CMake 3.20+, and a C++17 compiler.
@@ -61,9 +69,9 @@ From the repository root:
 
 ## Build the SourceMod extension
 
-Clone AlliedModders' SourceMod source with its submodules, then configure CMake with that checkout:
+Clone the compatible AlliedModders SourceMod SDK branch with its submodules, then configure CMake with that checkout:
 
-    git clone --recurse-submodules https://github.com/alliedmodders/sourcemod deps/sourcemod
+    git clone --branch 1.12-dev --recurse-submodules https://github.com/alliedmodders/sourcemod deps/sourcemod
     cmake -S native -B build -DCMAKE_BUILD_TYPE=Release -DSOURCEMOD_SDK="$PWD/deps/sourcemod"
     cmake --build build --config Release
 
@@ -107,7 +115,7 @@ SOURCEMOD_SDK, the SourceMod extension target is skipped.
 | Rust core lifecycle and frame contract | Implemented as a neutral stub; CI tests pass |
 | C++ context bridge and ABI layout checks | CI and local compilation pass |
 | Linked C++/Rust ABI smoke test | Windows and Linux CI pass |
-| SourceMod C++ extension bootstrap | Implemented; Windows and Linux CI compile it |
+| SourceMod C++ extension bootstrap | Implemented; rebuild against extension API 8 pending |
 | SourcePawn administration plugin | Not started |
 | TF2 fake-client lifecycle | Not started |
 | Native navmesh extraction and Rust pathfinding | Not started |
