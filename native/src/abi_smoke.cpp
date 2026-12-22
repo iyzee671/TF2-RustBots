@@ -10,12 +10,39 @@ int main() {
         return 1;
     }
 
+    SpawnAiNavAreaSnapshot areas[3]{};
+    const std::uint32_t ids[3] = {101, 102, 103};
+    const float centers[3] = {0.0f, 64.0f, 128.0f};
+    for (std::uint32_t index = 0; index < 3; ++index) {
+        areas[index].struct_size = static_cast<std::uint32_t>(sizeof(SpawnAiNavAreaSnapshot));
+        areas[index].area_id = ids[index];
+        areas[index].first_connection = index;
+        areas[index].connection_count = index < 2 ? 1u : 0u;
+        areas[index].center = SpawnAiVec3{centers[index], 0.0f, 0.0f};
+        areas[index].half_width = 16.0f;
+        areas[index].half_depth = 16.0f;
+    }
+
+    SpawnAiNavConnectionSnapshot connections[2]{};
+    for (std::uint32_t index = 0; index < 2; ++index) {
+        connections[index].struct_size =
+            static_cast<std::uint32_t>(sizeof(SpawnAiNavConnectionSnapshot));
+        connections[index].from_area_id = ids[index];
+        connections[index].to_area_id = ids[index + 1];
+        connections[index].traversal_cost = 64.0f;
+        connections[index].portal_center = SpawnAiVec3{centers[index] + 32.0f, 0.0f, 0.0f};
+    }
+
     SpawnAiWorldSnapshot world{};
     world.struct_size = static_cast<std::uint32_t>(sizeof(world));
     world.abi_version = SPAWN_AI_ABI_VERSION;
     world.server_tick = 1;
     world.map_generation = 1;
     world.game_time_seconds = 0.0;
+    world.nav_areas = areas;
+    world.nav_area_count = 3;
+    world.nav_connections = connections;
+    world.nav_connection_count = 2;
 
     SpawnAiBotInput bot{};
     bot.struct_size = static_cast<std::uint32_t>(sizeof(bot));
@@ -40,12 +67,45 @@ int main() {
         return 2;
     }
     if (action_count != 1 || action.entity_index != bot.entity_index || action.flags != 0) {
-        std::cerr << "Unexpected first-milestone action buffer contents\n";
+        std::cerr << "Unexpected neutral action buffer contents\n";
         return 3;
     }
 
+    const SpawnAiVec3 start{2.0f, 0.0f, 0.0f};
+    const SpawnAiVec3 goal{126.0f, 0.0f, 0.0f};
+    std::uint32_t route[4]{};
+    std::uint32_t route_count = 0;
+    std::uint32_t start_area_id = 0;
+    std::uint32_t goal_area_id = 0;
+    const SpawnAiStatus route_status = core.FindPath(
+        world.map_generation,
+        start,
+        goal,
+        32.0f,
+        64,
+        route,
+        4,
+        &route_count,
+        &start_area_id,
+        &goal_area_id);
+
+    if (route_status != SPAWN_AI_STATUS_OK
+        || start_area_id != 101
+        || goal_area_id != 103
+        || route_count != 3
+        || route[0] != 101
+        || route[1] != 102
+        || route[2] != 103) {
+        std::cerr << "Rust path query failed with status "
+                  << static_cast<int>(route_status)
+                  << " (start " << start_area_id
+                  << ", goal " << goal_area_id
+                  << ", count " << route_count << ")\n";
+        return 4;
+    }
+
     core.Shutdown();
-    std::cout << "TF2-RustBots ABI smoke test passed (version "
+    std::cout << "TF2-RustBots ABI and route-query smoke test passed (version "
               << SPAWN_AI_ABI_VERSION << ")\n";
     return 0;
 }
