@@ -741,6 +741,87 @@ unsafe fn find_path_inner(
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn spawn_ai_pick_random_goal(
+    context: *mut SpawnAiContext,
+    map_generation: u32,
+    start_position: abi::SpawnAiVec3,
+    min_distance: f32,
+    max_distance: f32,
+    seed: u64,
+    goal_position: *mut abi::SpawnAiVec3,
+    goal_area_id: *mut u32,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| unsafe {
+        pick_random_goal_inner(
+            context,
+            map_generation,
+            start_position,
+            min_distance,
+            max_distance,
+            seed,
+            goal_position,
+            goal_area_id,
+        )
+    }));
+    result.unwrap_or(STATUS_INTERNAL_ERROR)
+}
+
+unsafe fn pick_random_goal_inner(
+    context: *mut SpawnAiContext,
+    map_generation: u32,
+    start_position: abi::SpawnAiVec3,
+    min_distance: f32,
+    max_distance: f32,
+    seed: u64,
+    goal_position: *mut abi::SpawnAiVec3,
+    goal_area_id: *mut u32,
+) -> i32 {
+    if context.is_null() || goal_position.is_null() || goal_area_id.is_null() {
+        return STATUS_INVALID_ARGUMENT;
+    }
+
+    // SAFETY: required pointers are non-null and writable for this synchronous call.
+    unsafe {
+        *goal_position = abi::SpawnAiVec3::default();
+        *goal_area_id = 0;
+    }
+
+    if !is_finite_vec3(start_position)
+        || !min_distance.is_finite()
+        || !max_distance.is_finite()
+        || min_distance < 0.0
+        || max_distance <= min_distance
+        || max_distance > 16384.0
+    {
+        return STATUS_INVALID_ARGUMENT;
+    }
+
+    // SAFETY: the C++ owner passes the opaque context returned by
+    // spawn_ai_create(); all calls are synchronous on the game thread.
+    let ctx = unsafe { &*context };
+    if !ctx.has_map_generation
+        || ctx.last_map_generation != map_generation
+        || ctx.navigation.is_none()
+    {
+        return STATUS_NO_NAVIGATION;
+    }
+
+    let graph = ctx.navigation.as_ref().expect("navigation checked above");
+    let Some((position, area_id)) =
+        graph.random_reachable_goal(start_position, min_distance, max_distance, seed)
+    else {
+        return STATUS_NO_PATH;
+    };
+
+    // SAFETY: required output pointers were checked above.
+    unsafe {
+        *goal_position = position;
+        *goal_area_id = area_id;
+    }
+    STATUS_OK
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1360,6 +1441,60 @@ mod tests {
         assert_eq!(stopped.flags, SPAWN_AI_ACTION_SET_MOVEMENT);
         assert_eq!(stopped.forward_move, 0.0);
         assert!(!context.bot_navigation.contains_key(&2));
+    }
+
+    #[test]
+    fn random_goal_selection_returns_only_directly_reachable_area_centres() {
+        let areas = [
+            area(10, 0, 1, 0.0),
+            area(20, 1, 1, 200.0),
+            area(30, 2, 0, 400.0),
+            area(40, 2, 0, 800.0),
+        ];
+        let connections = [
+            connection(10, 20, 200.0),
+            connection(20, 30, 200.0),
+        ];
+        let mut context = SpawnAiContext::new();
+        context.update_navigation(9, &areas, &connections).unwrap();
+
+        let start = abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let (goal, area_id) = context.navigation.as_ref().unwrap()
+            .random_reachable_goal(start, 100.0, 500.0, 12345)
+            .expect("reachable goal exists");
+        assert!(area_id == 20 || area_id == 30);
+        assert!(goal.x == 200.0 || goal.x == 400.0);
+        assert_eq!(goal.y, 0.0);
+        assert_eq!(goal.z, 0.0);
+    }
+
+    #[test]
+    fn exported_random_goal_query_returns_a_reachable_goal() {
+        let areas = [
+            area(10, 0, 1, 0.0),
+            area(20, 1, 0, 200.0),
+        ];
+        let connections = [connection(10, 20, 200.0)];
+        let mut context = SpawnAiContext::new();
+        context.update_navigation(17, &areas, &connections).unwrap();
+
+        let mut goal = abi::SpawnAiVec3::default();
+        let mut goal_area_id = 0;
+        let status = unsafe {
+            spawn_ai_pick_random_goal(
+                &mut context,
+                17,
+                abi::SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 },
+                100.0,
+                500.0,
+                7,
+                &mut goal,
+                &mut goal_area_id,
+            )
+        };
+        assert_eq!(status, STATUS_OK);
+        assert_eq!(goal_area_id, 20);
+        assert_eq!(goal.x, 200.0);
     }
 
     #[test]
