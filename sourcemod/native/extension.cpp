@@ -186,6 +186,32 @@ cell_t Native_GetBotUpdateCount(SourcePawn::IPluginContext *, const cell_t *para
     return static_cast<cell_t>(g_TF2RustBots.GetBotUpdateCount(params[1]));
 }
 
+cell_t Native_GetBotHull(
+    SourcePawn::IPluginContext *context,
+    const cell_t *params) {
+    cell_t *minsCells = nullptr;
+    cell_t *maxsCells = nullptr;
+    if (context == nullptr
+        || context->LocalToPhysAddr(params[2], &minsCells) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[3], &maxsCells) != SP_ERROR_NONE) {
+        return 0;
+    }
+
+    SpawnAiVec3 mins{};
+    SpawnAiVec3 maxs{};
+    if (!g_TF2RustBots.GetBotHull(params[1], &mins, &maxs)) {
+        return 0;
+    }
+
+    minsCells[0] = sp_ftoc(mins.x);
+    minsCells[1] = sp_ftoc(mins.y);
+    minsCells[2] = sp_ftoc(mins.z);
+    maxsCells[0] = sp_ftoc(maxs.x);
+    maxsCells[1] = sp_ftoc(maxs.y);
+    maxsCells[2] = sp_ftoc(maxs.z);
+    return 1;
+}
+
 cell_t Native_FindPathFromBot(
     SourcePawn::IPluginContext *context,
     const cell_t *params) {
@@ -361,6 +387,7 @@ const sp_nativeinfo_t g_Natives[] = {
     {"TF2RustBots_UnregisterBot", Native_UnregisterBot},
     {"TF2RustBots_IsBotRegistered", Native_IsBotRegistered},
     {"TF2RustBots_GetBotUpdateCount", Native_GetBotUpdateCount},
+    {"TF2RustBots_GetBotHull", Native_GetBotHull},
     {"TF2RustBots_SetBotGoal", Native_SetBotGoal},
     {"TF2RustBots_SetRandomBotGoal", Native_SetRandomBotGoal},
     {"TF2RustBots_ClearBotGoal", Native_ClearBotGoal},
@@ -894,6 +921,42 @@ uint32_t TF2RustBotsExtension::GetBotUpdateCount(const int client) const noexcep
         return 0;
     }
     return bots_[static_cast<size_t>(client)].updateCount;
+}
+
+bool TF2RustBotsExtension::GetBotHull(
+    const int client,
+    SpawnAiVec3 *minsOut,
+    SpawnAiVec3 *maxsOut) const noexcept {
+    if (minsOut == nullptr || maxsOut == nullptr || !IsBotRegistered(client)) {
+        return false;
+    }
+
+    SourceMod::IGamePlayer *gamePlayer = GetCurrentGamePlayer(client);
+    if (gamePlayer == nullptr
+        || !gamePlayer->IsConnected()
+        || !gamePlayer->IsInGame()
+        || !gamePlayer->IsFakeClient()) {
+        return false;
+    }
+
+    IPlayerInfo *playerInfo = gamePlayer->GetPlayerInfo();
+    if (playerInfo == nullptr || !playerInfo->IsConnected() || !playerInfo->IsPlayer()) {
+        return false;
+    }
+
+    const Vector mins = playerInfo->GetPlayerMins();
+    const Vector maxs = playerInfo->GetPlayerMaxs();
+    if (!IsFiniteVector(mins)
+        || !IsFiniteVector(maxs)
+        || mins.x >= maxs.x
+        || mins.y >= maxs.y
+        || mins.z >= maxs.z) {
+        return false;
+    }
+
+    *minsOut = SpawnAiVec3{mins.x, mins.y, mins.z};
+    *maxsOut = SpawnAiVec3{maxs.x, maxs.y, maxs.z};
+    return true;
 }
 
 bool TF2RustBotsExtension::SetBotGoal(
