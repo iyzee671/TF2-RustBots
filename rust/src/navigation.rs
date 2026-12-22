@@ -411,6 +411,175 @@ impl NavGraph {
         })
     }
 
+    /// Return the first safe steering corner through a short sequence of
+    /// adjacent navmesh portals. The corridor is limited by portal count,
+    /// vertical displacement and jump edges so the funnel cannot shortcut
+    /// between stacked floors or across a required jump.
+    pub(crate) fn route_lookahead_target(
+        &self,
+        start_position: crate::abi::SpawnAiVec3,
+        current_area_id: u32,
+        route: &[u32],
+        next_area_index: usize,
+        final_goal: crate::abi::SpawnAiVec3,
+    ) -> Option<crate::abi::SpawnAiVec3> {
+        let &current_index = self.area_index.get(&current_area_id)?;
+        if next_area_index >= route.len() {
+            return Some(final_goal);
+        }
+
+        const MAX_LOOKAHEAD_PORTALS: usize = 8;
+        const MAX_LOOKAHEAD_HEIGHT: f32 = 48.0;
+
+        let base_height = self.nodes[current_index].center.z;
+        let mut portals = Vec::with_capacity(MAX_LOOKAHEAD_PORTALS);
+        let mut from_area_id = current_area_id;
+        let mut corridor_end = crate::abi::SpawnAiVec3 {
+            x: self.nodes[current_index].center.x,
+            y: self.nodes[current_index].center.y,
+            z: self.nodes[current_index].center.z,
+        };
+        let mut reached_goal_area = false;
+
+        let end_index = route.len().min(next_area_index + MAX_LOOKAHEAD_PORTALS);
+        for route_index in next_area_index..end_index {
+            let to_area_id = route[route_index];
+            let from_index = *self.area_index.get(&from_area_id)?;
+            let to_index = *self.area_index.get(&to_area_id)?;
+            let from_node = &self.nodes[from_index];
+            let to_node = &self.nodes[to_index];
+
+            if !portals.is_empty()
+                && (to_node.center.z - base_height).abs() > MAX_LOOKAHEAD_HEIGHT
+            {
+                break;
+            }
+
+            let edge = from_node.edges.iter()
+                .find(|edge| self.nodes[edge.to].id == to_area_id)?;
+            let (left, right) = self.portal_sides(from_index, edge)?;
+            portals.push((left, right));
+            corridor_end = crate::abi::SpawnAiVec3 {
+                x: to_node.center.x,
+                y: to_node.center.y,
+                z: edge.portal_center.z,
+            };
+            from_area_id = to_area_id;
+
+            // Do not smooth past a transition which requires a jump. The
+            // immediate portal remains the target so the existing jump pulse
+            // logic can trigger at its proper distance.
+            if edge.flags & NAV_CONNECTION_JUMP_UP != 0
+                || (from_node.flags | to_node.flags) & NAV_AREA_JUMP != 0
+            {
+                break;
+            }
+
+            if route_index + 1 == route.len() {
+                corridor_end = final_goal;
+                reached_goal_area = true;
+                break;
+            }
+        }
+
+        if portals.is_empty() {
+            return self.transition_waypoint(current_area_id, route[next_area_index]);
+        }
+
+        // If the lookahead window reached the goal area, use the actual goal.
+        // Otherwise stop the funnel in the last included area rather than
+        // aiming through transitions which were intentionally not examined.
+        if reached_goal_area {
+            corridor_end = final_goal;
+        }
+
+        let start = Vec3::from_abi(start_position);
+        let end = Vec3::from_abi(corridor_end);
+        if !start.is_finite() || !end.is_finite() {
+            return None;
+        }
+
+        let target = funnel_first_corner(start, end, &portals);
+        Some(crate::abi::SpawnAiVec3 {
+            x: target.x,
+            y: target.y,
+            z: target.z,
+        })
+    }
+
+    fn portal_sides(
+        &self,
+        from_index: usize,
+        edge: &NavEdge,
+    ) -> Option<(Vec3, Vec3)> {
+        let from = &self.nodes[from_index];
+        let to = self.nodes.get(edge.to)?;
+
+        let from_min_x = from.center.x - from.half_width;
+        let from_max_x = from.center.x + from.half_width;
+        let from_min_y = from.center.y - from.half_depth;
+        let from_max_y = from.center.y + from.half_depth;
+        let to_min_x = to.center.x - to.half_width;
+        let to_max_x = to.center.x + to.half_width;
+        let to_min_y = to.center.y - to.half_depth;
+        let to_max_y = to.center.y + to.half_depth;
+
+        let min_x = from_min_x.max(to_min_x);
+        let max_x = from_max_x.min(to_max_x);
+        let min_y = from_min_y.max(to_min_y);
+        let max_y = from_max_y.min(to_max_y);
+        if min_x > max_x || min_y > max_y {
+            let point = edge.portal_center;
+            return Some((point, point));
+        }
+
+        let span_x = max_x - min_x;
+        let span_y = max_y - min_y;
+        let mut first;
+        let mut second;
+        if span_x >= span_y {
+            let middle_y = edge.portal_center.y.clamp(min_y, max_y);
+            let inset = 18.0f32.min(span_x * 0.5);
+            first = Vec3 {
+                x: min_x + inset,
+                y: middle_y,
+                z: edge.portal_center.z,
+            };
+            second = Vec3 {
+                x: max_x - inset,
+                y: middle_y,
+                z: edge.portal_center.z,
+            };
+        } else {
+            let middle_x = edge.portal_center.x.clamp(min_x, max_x);
+            let inset = 18.0f32.min(span_y * 0.5);
+            first = Vec3 {
+                x: middle_x,
+                y: min_y + inset,
+                z: edge.portal_center.z,
+            };
+            second = Vec3 {
+                x: middle_x,
+                y: max_y - inset,
+                z: edge.portal_center.z,
+            };
+        }
+
+        let dx = to.center.x - from.center.x;
+        let dy = to.center.y - from.center.y;
+        let first_side = dx * (first.y - edge.portal_center.y)
+            - dy * (first.x - edge.portal_center.x);
+        let second_side = dx * (second.y - edge.portal_center.y)
+            - dy * (second.x - edge.portal_center.x);
+
+        if first_side >= second_side {
+            Some((first, second))
+        } else {
+            core::mem::swap(&mut first, &mut second);
+            Some((first, second))
+        }
+    }
+
     /// Return the shared portal centre for a directed transition.
     pub(crate) fn transition_portal_center(
         &self,
@@ -577,6 +746,59 @@ impl NavGraph {
 
         PathSearchResult::NotFound
     }
+}
+
+fn triangle_area_2d(apex: Vec3, first: Vec3, second: Vec3) -> f32 {
+    (first.x - apex.x) * (second.y - apex.y)
+        - (first.y - apex.y) * (second.x - apex.x)
+}
+
+fn same_point_2d(first: Vec3, second: Vec3) -> bool {
+    let dx = first.x - second.x;
+    let dy = first.y - second.y;
+    dx * dx + dy * dy <= 0.0001
+}
+
+/// Return the first corner produced by a funnel through ordered left/right
+/// portals. The caller deliberately limits the corridor before invoking it.
+fn funnel_first_corner(
+    start: Vec3,
+    end: Vec3,
+    portals: &[(Vec3, Vec3)],
+) -> Vec3 {
+    let mut apex = start;
+    let mut left = start;
+    let mut right = start;
+
+    for index in 0..=portals.len() {
+        let (new_left, new_right) = if index == portals.len() {
+            (end, end)
+        } else {
+            portals[index]
+        };
+
+        if triangle_area_2d(apex, right, new_right) <= 0.0 {
+            if same_point_2d(apex, right)
+                || triangle_area_2d(apex, left, new_right) > 0.0
+            {
+                right = new_right;
+            } else {
+                return left;
+            }
+        }
+
+        if triangle_area_2d(apex, left, new_left) >= 0.0 {
+            if same_point_2d(apex, left)
+                || triangle_area_2d(apex, right, new_left) < 0.0
+            {
+                left = new_left;
+            } else {
+                return right;
+            }
+        }
+    }
+
+    end
 }
 
 #[cfg(test)]
