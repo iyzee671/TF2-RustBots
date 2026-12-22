@@ -29,6 +29,7 @@ public:
     bool UnregisterBot(int client) noexcept;
     bool IsBotRegistered(int client) const noexcept;
     uint32_t GetBotUpdateCount(int client) const noexcept;
+    bool GetBotHull(int client, SpawnAiVec3 *mins, SpawnAiVec3 *maxs) const noexcept;
     bool SetBotGoal(int client, SpawnAiVec3 goalPosition) noexcept;
     bool ClearBotGoal(int client) noexcept;
 
