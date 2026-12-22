@@ -59,4 +59,41 @@ SpawnAiStatus CoreBridge::Update(
     return status;
 }
 
+SpawnAiStatus CoreBridge::FindPath(
+    const std::uint32_t map_generation,
+    const SpawnAiVec3 start_position,
+    const SpawnAiVec3 goal_position,
+    const float max_snap_distance,
+    const std::uint32_t max_expansions,
+    std::uint32_t *path_area_ids,
+    const std::uint32_t path_capacity,
+    std::uint32_t *path_count,
+    std::uint32_t *start_area_id,
+    std::uint32_t *goal_area_id) noexcept {
+    if (context_ == nullptr
+        || path_count == nullptr
+        || start_area_id == nullptr
+        || goal_area_id == nullptr
+        || (path_capacity > 0 && path_area_ids == nullptr)) {
+        return SPAWN_AI_STATUS_INVALID_ARGUMENT;
+    }
+
+    *path_count = 0;
+    *start_area_id = 0;
+    *goal_area_id = 0;
+
+    return spawn_ai_find_path(
+        context_,
+        map_generation,
+        start_position,
+        goal_position,
+        max_snap_distance,
+        max_expansions,
+        path_area_ids,
+        path_capacity,
+        path_count,
+        start_area_id,
+        goal_area_id);
+}
+
 } // namespace spawn_ai
