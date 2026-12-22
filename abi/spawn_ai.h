@@ -76,7 +76,11 @@ enum SpawnAiNavAreaFlags {
     SPAWN_AI_NAV_BLUE_SPAWN = 1u << 5,
     SPAWN_AI_NAV_SETUP_GATE = 1u << 6,
     /* TF2 NAV_MESH_OBSTACLE_TOP; the nav editor displays this as OBSTACLE. */
-    SPAWN_AI_NAV_OBSTACLE_TOP = 1u << 7
+    SPAWN_AI_NAV_OBSTACLE_TOP = 1u << 7,
+    SPAWN_AI_NAV_NO_JUMP = 1u << 8,
+    SPAWN_AI_NAV_STAIRS = 1u << 9,
+    SPAWN_AI_NAV_AVOID = 1u << 10,
+    SPAWN_AI_NAV_PRECISE = 1u << 11
 };
 
 typedef struct SpawnAiNavAreaSnapshot {
