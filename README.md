@@ -132,7 +132,7 @@ The existing `sm_rustbots_path` diagnostic now prints each selected directed edg
 
 Version 0.20.0 adds the opt-in `sm_rustbots_debug` ConVar (default `0`). When enabled, each managed bot prints one diagnostic line per second containing the Rust action, final movement command after SourcePawn local steering, current origin, engine velocity, one-second horizontal displacement, grounded state, yaw, steering offset, button data and assigned goal. The output classifies the sample as `MOVING`, `COMMAND_NO_MOTION`, `MOVING_NO_PROGRESS`, `ZERO_MOVE_COMMAND`, `AI_NO_MOVE_ACTION` or `NATIVE_ERROR`.
 
-This is read-only instrumentation and does not modify movement. It is intended to identify whether a stall begins because Rust stops issuing movement, because local steering alters the command, or because TF2 receives a movement command but produces no physical motion. It does not yet expose the Rust route anchor, next area ID or private stuck-recovery blacklist; those require a separate native diagnostic interface. Enable with `sm_rustbots_debug 1` and disable with `sm_rustbots_debug 0`.
+This is read-only instrumentation and does not modify movement. It identifies whether Rust stops issuing movement, local steering alters the command, or TF2 receives a movement command but produces no physical motion. Version 0.21.0 extends the diagnostic line with a Rust-side reason code carried in the existing reserved action field (the public ABI layout and ABI version remain unchanged). The reason distinguishes normal movement, a latched navigation failure, goal/current-area snapping failures, route rebuild failures, a missing steering target, goal-reached/hold states, an already-reached steering point, a stuck jump attempt, a successful stuck replan, and failure to find an alternate route. This is specifically intended to identify why a bot returns a zero movement command. It still does not expose the exact route-area IDs or private avoided-edge list. Enable with `sm_rustbots_debug 1` and disable with `sm_rustbots_debug 0`.
 
 ### Stage 4M — live navmesh route visualization
 
@@ -253,7 +253,7 @@ The `path` command is diagnostic only. To move a bot manually, assign a destinat
 | Physical obstacle avoidance / trace-based steering | 0.16.0 filters team-gated spawn barriers and touch-openable doors, and never cancels forward movement when no local detour is found; SourcePawn compile and live validation pending |
 | Direction-aware drop-down / jump-up traversal | 0.18.0 uses TF2's 72-unit maximum jump height and reproduces ComputePortal geometry; per-edge deltaZ diagnostics added; Windows/Linux CI passed; SourcePawn compile and live Harvest verification pending |
 | Live route visualization | 0.19.0 adds `sm_rustbots_visualize_paths` with green walk, orange jump and blue drop beams; SourcePawn compile passes with 1.13.0.7344; live TF2 verification pending |
-| Live movement diagnostics | 0.20.0 adds `sm_rustbots_debug` to compare Rust commands with actual engine velocity/displacement; SourcePawn CI compilation pending |
+| Live movement diagnostics | 0.20.0 compares Rust commands with engine velocity/displacement; 0.21.0 adds explicit Rust zero-command reason codes; Windows/Linux CI validation pending |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
 
