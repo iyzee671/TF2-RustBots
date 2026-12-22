@@ -35,6 +35,9 @@ pub const SPAWN_AI_NAV_STAIRS: u32 = 1 << 9;
 pub const SPAWN_AI_NAV_AVOID: u32 = 1 << 10;
 pub const SPAWN_AI_NAV_PRECISE: u32 = 1 << 11;
 pub const SPAWN_AI_NAV_CONNECTION_JUMP_UP: u32 = 1 << 0;
+pub const SPAWN_AI_NAV_CONNECTION_DROP_DOWN: u32 = 1 << 1;
+pub const SPAWN_AI_NAV_CONNECTION_UNTRAVERSABLE_UP: u32 = 1 << 2;
+pub const SPAWN_AI_NAV_CONNECTION_UNTRAVERSABLE_DROP: u32 = 1 << 3;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
