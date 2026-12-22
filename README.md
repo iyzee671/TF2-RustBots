@@ -240,7 +240,7 @@ Enable it with `sm_rustbots_capture_point 1`, then create bots with
 `sm_rustbots_stop` overrides objective seeking for that bot. Toggle the
 ConVar off and back on to return all managed bots to objective control.
 Objective seeking pauses automatic random wandering while it is enabled.
-Live TF2 verification of the new objective adapter is pending.
+The SourcePawn 1.13.0.7344 compile passed in GitHub Actions run #287; live TF2 verification of the new objective adapter is pending.
 
 ## SourceMod extension API compatibility
 
@@ -357,7 +357,7 @@ The `path` command is diagnostic only. `sm_rustbots_navigation_v2` defaults to `
 | Live movement diagnostics | 0.20.0 compares Rust commands with engine velocity/displacement; 0.21.0 adds explicit Rust zero-command reason codes; Windows/Linux CI validation pending |
 | Final destination projection into resolved nav-area footprint | Implemented in 0.22.0; Rust regression tests added; Windows/Linux CI and live Harvest validation pending |
 | Navigation V2 portal corridor and retryable recovery | Opt-in runtime switch added on `navigation-v2`; 74 Rust tests pass on Windows/Linux, native extension and ABI smoke build pass; live-tested on Harvest for balcony traversal, alternate routing through a doorway, recovery around a terrace handle and seven-bot movement to a shared destination; repeatability/crowding validation continues |
-| Basic control-point seeking | Implemented as opt-in `sm_rustbots_capture_point` in SourcePawn; SourcePawn CI compile and live KOTH/Harvest objective test pending |
+| Basic control-point seeking | Implemented as opt-in `sm_rustbots_capture_point` in SourcePawn; Windows CI SourcePawn compile passed in run #287; live KOTH/Harvest objective test pending |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
 
