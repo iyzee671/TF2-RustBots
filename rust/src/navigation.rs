@@ -12,6 +12,7 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 const NAV_AREA_BLOCKED: u32 = 1 << 0;
+const NAV_AREA_JUMP: u32 = 1 << 2;
 const COST_EPSILON: f32 = 0.000_01;
 
 #[derive(Clone, Copy, Debug)]
@@ -320,6 +321,40 @@ impl NavGraph {
         })
     }
 
+    /// Return the shared portal centre for a directed transition.
+    pub(crate) fn transition_portal_center(
+        &self,
+        from_area_id: u32,
+        to_area_id: u32,
+    ) -> Option<crate::abi::SpawnAiVec3> {
+        let &from_index = self.area_index.get(&from_area_id)?;
+        let edge = self.nodes[from_index]
+            .edges
+            .iter()
+            .find(|edge| self.nodes[edge.to].id == to_area_id)?;
+        Some(crate::abi::SpawnAiVec3 {
+            x: edge.portal_center.x,
+            y: edge.portal_center.y,
+            z: edge.portal_center.z,
+        })
+    }
+
+    /// A jump attribute on either side of a transition marks this traversal
+    /// as requiring a jump, as represented in the extracted navmesh.
+    pub(crate) fn transition_requires_jump(
+        &self,
+        from_area_id: u32,
+        to_area_id: u32,
+    ) -> bool {
+        let Some(&from_index) = self.area_index.get(&from_area_id) else {
+            return false;
+        };
+        let Some(&to_index) = self.area_index.get(&to_area_id) else {
+            return false;
+        };
+        (self.nodes[from_index].flags | self.nodes[to_index].flags) & NAV_AREA_JUMP != 0
+    }
+
     /// Find a shortest weighted path using A*. The expansion limit prevents a
     /// malformed or unexpectedly large search from consuming an unbounded
     /// amount of one server-frame's work. A later milestone will make searches
@@ -504,6 +539,21 @@ mod tests {
         let graph = test_graph();
         assert_eq!(graph.area_count(), 4);
         assert_eq!(graph.edge_count(), 4);
+    }
+
+    #[test]
+    fn jump_transition_uses_area_jump_attributes_and_portal_geometry() {
+        let areas = [
+            area(10, 0, 1, 0.0, 0.0, NAV_AREA_JUMP),
+            area(20, 1, 0, 100.0, 0.0, 0),
+        ];
+        let connections = [connection(10, 20, 100.0)];
+        let graph = NavGraph::from_snapshot(&areas, &connections).expect("valid graph");
+
+        assert!(graph.transition_requires_jump(10, 20));
+        let portal = graph.transition_portal_center(10, 20).expect("portal exists");
+        assert!((portal.x - 0.5).abs() < 0.001);
+        assert_eq!(portal.y, 0.0);
     }
 
     #[test]
