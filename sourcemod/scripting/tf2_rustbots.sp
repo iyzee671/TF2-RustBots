@@ -13,7 +13,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.14.0",
+    version = "0.15.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -25,6 +25,10 @@ int g_LastReportedStatus[MAXPLAYERS + 1];
 int g_NextBotNumber = 1;
 
 ConVar g_hAutoWander;
+ConVar g_hLocalAvoidance;
+float g_LocalSteeringLastCheck[MAXPLAYERS + 1];
+float g_LocalSteeringYawOffset[MAXPLAYERS + 1];
+int g_LocalSteeringState[MAXPLAYERS + 1];
 bool g_WanderGoalActive[MAXPLAYERS + 1];
 bool g_WanderManualOverride[MAXPLAYERS + 1];
 float g_WanderGoal[MAXPLAYERS + 1][3];
@@ -67,6 +71,15 @@ public void OnPluginStart()
         true,
         1.0);
     HookConVarChange(g_hAutoWander, OnAutoWanderChanged);
+    g_hLocalAvoidance = CreateConVar(
+        "sm_rustbots_local_avoidance",
+        "1",
+        "Enable throttled player-hull tracing and local steering around physical obstacles.",
+        FCVAR_NOTIFY,
+        true,
+        0.0,
+        true,
+        1.0);
     CreateTimer(1.0, Timer_AutoWander, _, TIMER_REPEAT);
 
     PrintToServer(
@@ -476,6 +489,24 @@ public Action OnPlayerRunCmd(
             commandMove[0] = forwardMove;
             commandMove[1] = sideMove;
             commandMove[2] = upMove;
+
+            // Rust still owns the navmesh route and desired heading. This
+            // short-range hull sweep only biases that heading when the actual
+            // player collision hull cannot safely follow it.
+            if ((actionFlags & TF2RB_ACTION_SET_VIEW_ANGLES) != 0
+                && forwardMove > 0.0
+                && (buttonValues & IN_JUMP) == 0)
+            {
+                ApplyLocalHullSteering(client, desiredYaw, commandAngles[1], commandMove[0]);
+            }
+            else if (forwardMove <= 0.0)
+            {
+                ResetLocalSteering(client);
+            }
+        }
+        else
+        {
+            ResetLocalSteering(client);
         }
 
         if ((actionFlags & TF2RB_ACTION_SET_BUTTONS) != 0)
@@ -504,8 +535,8 @@ public Action OnPlayerRunCmd(
         g_LastReportedStatus[client] = 0;
     }
 
-    // Rust applies movement, yaw and one-command jump pulses. Auto-wander only
-    // changes the assigned navmesh goal; combat remains off.
+    // Rust applies the navmesh plan and jump pulses. The command hook adds
+    // only a throttled hull-trace correction for immediate collision safety.
     return Plugin_Continue;
 }
 
@@ -578,8 +609,181 @@ int CleanupAllOwnedBots(bool kickClients)
     return removed;
 }
 
-void ClearBotState(int client)
+
+#define TF2RB_LOCAL_AVOIDANCE_INTERVAL 0.12
+#define TF2RB_LOCAL_AVOIDANCE_DISTANCE 64.0
+#define TF2RB_LOCAL_AVOIDANCE_MIN_CLEARANCE 0.92
+#define TF2RB_LOCAL_AVOIDANCE_DIRECT_CLEAR 0.97
+#define TF2RB_LOCAL_AVOIDANCE_STEP_HEIGHT 18.0
+#define TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE 0.75
+
+void ResetLocalSteering(int client)
 {
+    if (client <= 0 || client > MaxClients)
+    {
+        return;
+    }
+
+    g_LocalSteeringLastCheck[client] = 0.0;
+    g_LocalSteeringYawOffset[client] = 0.0;
+    g_LocalSteeringState[client] = 0;
+}
+
+void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, float &forwardMove)
+{
+    commandYaw = desiredYaw;
+    if (g_hLocalAvoidance == null || !g_hLocalAvoidance.BoolValue)
+    {
+        ResetLocalSteering(client);
+        return;
+    }
+
+    float now = GetGameTime();
+    if (now - g_LocalSteeringLastCheck[client] < TF2RB_LOCAL_AVOIDANCE_INTERVAL)
+    {
+        if (g_LocalSteeringState[client] == 1)
+        {
+            commandYaw = NormalizeLocalYaw(desiredYaw + g_LocalSteeringYawOffset[client]);
+            forwardMove *= TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE;
+        }
+        else if (g_LocalSteeringState[client] == 2)
+        {
+            forwardMove = 0.0;
+        }
+        return;
+    }
+
+    g_LocalSteeringLastCheck[client] = now;
+
+    float origin[3];
+    float clientMins[3];
+    float clientMaxs[3];
+    float hullMins[3];
+    float hullMaxs[3];
+    GetClientAbsOrigin(client, origin);
+    GetClientMins(client, clientMins);
+    GetClientMaxs(client, clientMaxs);
+
+    // Keep the full player width and upper-body height, but omit the lowest
+    // 18 units. TF2 movement can step over small lips within that height;
+    // tracing them as walls causes needless sideways steering.
+    hullMins[0] = clientMins[0];
+    hullMins[1] = clientMins[1];
+    hullMins[2] = clientMins[2] + TF2RB_LOCAL_AVOIDANCE_STEP_HEIGHT;
+    hullMaxs[0] = clientMaxs[0];
+    hullMaxs[1] = clientMaxs[1];
+    hullMaxs[2] = clientMaxs[2];
+    if (hullMins[2] >= hullMaxs[2] - 4.0)
+    {
+        hullMins[2] = clientMins[2];
+    }
+
+    float directFraction = 0.0;
+    if (TraceBotHeading(client, origin, hullMins, hullMaxs, desiredYaw, directFraction)
+        && directFraction >= TF2RB_LOCAL_AVOIDANCE_DIRECT_CLEAR)
+    {
+        g_LocalSteeringState[client] = 0;
+        g_LocalSteeringYawOffset[client] = 0.0;
+        return;
+    }
+
+    float offsets[12] = {5.0, -5.0, 10.0, -10.0, 20.0, -20.0, 30.0, -30.0, 45.0, -45.0, 60.0, -60.0};
+    float bestOffset = 0.0;
+    float bestScore = -999999.0;
+    bool foundClearHeading = false;
+
+    for (int index = 0; index < sizeof(offsets); index++)
+    {
+        float candidateOffset = offsets[index];
+        float candidateYaw = NormalizeLocalYaw(desiredYaw + candidateOffset);
+        float fraction = 0.0;
+        if (!TraceBotHeading(client, origin, hullMins, hullMaxs, candidateYaw, fraction)
+            || fraction < TF2RB_LOCAL_AVOIDANCE_MIN_CLEARANCE)
+        {
+            continue;
+        }
+
+        // Clearance is the primary objective; among similarly clear paths,
+        // prefer the smallest deviation from the navmesh heading.
+        float score = fraction * 100.0 - FloatAbs(candidateOffset) * 0.20;
+        if (g_LocalSteeringState[client] == 1
+            && FloatAbs(candidateOffset - g_LocalSteeringYawOffset[client]) <= 15.1)
+        {
+            score += 2.0;
+        }
+
+        if (!foundClearHeading || score > bestScore)
+        {
+            foundClearHeading = true;
+            bestScore = score;
+            bestOffset = candidateOffset;
+        }
+    }
+
+    if (foundClearHeading)
+    {
+        g_LocalSteeringState[client] = 1;
+        g_LocalSteeringYawOffset[client] = bestOffset;
+        commandYaw = NormalizeLocalYaw(desiredYaw + bestOffset);
+        forwardMove *= TF2RB_LOCAL_AVOIDANCE_SPEED_SCALE;
+    }
+    else
+    {
+        // Do not keep pressing into a blocked hull. Rust's existing stuck
+        // recovery can still jump once and replan if every local direction
+        // is obstructed.
+        g_LocalSteeringState[client] = 2;
+        g_LocalSteeringYawOffset[client] = 0.0;
+        forwardMove = 0.0;
+    }
+}
+
+bool TraceBotHeading(int client, const float origin[3], const float hullMins[3], const float hullMaxs[3], float yaw, float &fraction)
+{
+    float start[3];
+    float end[3];
+    float radians = yaw * 0.017453292519943295;
+    start[0] = origin[0];
+    start[1] = origin[1];
+    start[2] = origin[2];
+    end[0] = origin[0] + Cosine(radians) * TF2RB_LOCAL_AVOIDANCE_DISTANCE;
+    end[1] = origin[1] + Sine(radians) * TF2RB_LOCAL_AVOIDANCE_DISTANCE;
+    end[2] = origin[2];
+
+    TR_TraceHullFilter(
+        start,
+        end,
+        hullMins,
+        hullMaxs,
+        MASK_PLAYERSOLID,
+        TraceFilter_LocalAvoidance,
+        client);
+
+    fraction = TR_GetFraction();
+    return !TR_StartSolid() && !TR_AllSolid()
+        && fraction >= TF2RB_LOCAL_AVOIDANCE_MIN_CLEARANCE;
+}
+
+public bool TraceFilter_LocalAvoidance(int entity, int contentsMask, any data)
+{
+    return entity != data;
+}
+
+float NormalizeLocalYaw(float yaw)
+{
+    while (yaw > 180.0)
+    {
+        yaw -= 360.0;
+    }
+    while (yaw < -180.0)
+    {
+        yaw += 360.0;
+    }
+    return yaw;
+}
+
+void ClearBotState(int client)
+    ResetLocalSteering(client);
     g_ManagedBot[client] = false;
     g_ManagedUserId[client] = 0;
     g_PendingBot[client] = false;
