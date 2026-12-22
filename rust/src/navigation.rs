@@ -470,8 +470,37 @@ impl NavGraph {
         final_goal: crate::abi::SpawnAiVec3,
     ) -> Option<crate::abi::SpawnAiVec3> {
         let &current_index = self.area_index.get(&current_area_id)?;
+
+        // A position goal may be snapped to a nearby nav area even when the
+        // requested coordinates lie outside that area's walkable footprint.
+        // Following the raw point after reaching the final area can send the
+        // player straight into a building wall or around an inaccessible
+        // exterior corner. Keep the final steering point inside the resolved
+        // goal area's footprint with enough clearance for the player hull.
+        let goal_area_id = *route.last().unwrap_or(&current_area_id);
+        let &goal_area_index = self.area_index.get(&goal_area_id)?;
+        let goal_area = &self.nodes[goal_area_index];
+        const GOAL_HULL_CLEARANCE: f32 = 24.0;
+        let usable_half_width = (goal_area.half_width - GOAL_HULL_CLEARANCE).max(0.0);
+        let usable_half_depth = (goal_area.half_depth - GOAL_HULL_CLEARANCE).max(0.0);
+        let resolved_goal = crate::abi::SpawnAiVec3 {
+            x: final_goal.x.clamp(
+                goal_area.center.x - usable_half_width,
+                goal_area.center.x + usable_half_width,
+            ),
+            y: final_goal.y.clamp(
+                goal_area.center.y - usable_half_depth,
+                goal_area.center.y + usable_half_depth,
+            ),
+            z: if (final_goal.z - goal_area.center.z).abs() <= 64.0 {
+                final_goal.z
+            } else {
+                goal_area.center.z
+            },
+        };
+
         if next_area_index >= route.len() {
-            return Some(final_goal);
+            return Some(resolved_goal);
         }
 
         const MAX_LOOKAHEAD_PORTALS: usize = 8;
@@ -561,7 +590,7 @@ impl NavGraph {
             }
 
             if route_index + 1 == route.len() {
-                corridor_end = final_goal;
+                corridor_end = resolved_goal;
                 reached_goal_area = true;
                 break;
             }
@@ -1025,6 +1054,44 @@ mod tests {
         let target = funnel_first_corner(start, end, &portals);
         assert!((target.x - 50.0).abs() < 0.01);
         assert!((target.y - 2.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn route_lookahead_projects_a_snapped_goal_inside_its_nav_area() {
+        let mut goal_area = area(20, 0, 0, 100.0, 50.0, 0);
+        goal_area.half_width = 64.0;
+        goal_area.half_depth = 48.0;
+        goal_area.center.z = 16.0;
+        let graph = NavGraph::from_snapshot(&[goal_area], &[])
+            .expect("valid goal area");
+
+        // The raw destination is 400 units beyond the area and well outside
+        // its Y bounds. The final waypoint must stay inside the hull-safe
+        // footprint rather than steering through whatever geometry lies
+        // between the snapped area and the raw coordinates.
+        let projected = graph.route_lookahead_target(
+            SpawnAiVec3 { x: 100.0, y: 50.0, z: 16.0 },
+            20,
+            &[20],
+            1,
+            SpawnAiVec3 { x: 500.0, y: -200.0, z: 120.0 },
+        ).expect("projected goal waypoint");
+        assert!((projected.x - 140.0).abs() < 0.001);
+        assert!((projected.y - 26.0).abs() < 0.001);
+        assert!((projected.z - 16.0).abs() < 0.001);
+
+        // A valid in-area coordinate is preserved rather than being replaced
+        // with the area's centre.
+        let valid = graph.route_lookahead_target(
+            SpawnAiVec3 { x: 100.0, y: 50.0, z: 16.0 },
+            20,
+            &[20],
+            1,
+            SpawnAiVec3 { x: 110.0, y: 40.0, z: 32.0 },
+        ).expect("in-area goal waypoint");
+        assert!((valid.x - 110.0).abs() < 0.001);
+        assert!((valid.y - 40.0).abs() < 0.001);
+        assert!((valid.z - 32.0).abs() < 0.001);
     }
 
     #[test]
