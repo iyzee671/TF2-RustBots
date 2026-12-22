@@ -777,9 +777,9 @@ fn funnel_first_corner(
             portals[index]
         };
 
-        if triangle_area_2d(apex, right, new_right) <= 0.0 {
+        if triangle_area_2d(apex, new_right, right) <= 0.0 {
             if same_point_2d(apex, right)
-                || triangle_area_2d(apex, left, new_right) > 0.0
+                || triangle_area_2d(apex, new_left, right) > 0.0
             {
                 right = new_right;
             } else {
@@ -787,9 +787,9 @@ fn funnel_first_corner(
             }
         }
 
-        if triangle_area_2d(apex, left, new_left) >= 0.0 {
+        if triangle_area_2d(apex, new_left, left) >= 0.0 {
             if same_point_2d(apex, left)
-                || triangle_area_2d(apex, right, new_left) < 0.0
+                || triangle_area_2d(apex, new_right, left) < 0.0
             {
                 left = new_left;
             } else {
@@ -851,6 +851,128 @@ mod tests {
             connection(30, 40, 3.0),
         ];
         NavGraph::from_snapshot(&areas, &connections).expect("valid test graph")
+    }
+
+    #[test]
+    fn funnel_turns_at_the_first_safe_corner_in_a_bent_nav_corridor() {
+        let start = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let end = Vec3 { x: 200.0, y: 100.0, z: 0.0 };
+        let portals = [
+            (
+                Vec3 { x: 50.0, y: 2.0, z: 0.0 },
+                Vec3 { x: 50.0, y: -2.0, z: 0.0 },
+            ),
+            (
+                Vec3 { x: 68.0, y: 50.0, z: 0.0 },
+                Vec3 { x: 132.0, y: 50.0, z: 0.0 },
+            ),
+            (
+                Vec3 { x: 150.0, y: 132.0, z: 0.0 },
+                Vec3 { x: 150.0, y: 68.0, z: 0.0 },
+            ),
+        ];
+
+        let target = funnel_first_corner(start, end, &portals);
+        assert!((target.x - 50.0).abs() < 0.01);
+        assert!((target.y - 2.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn route_lookahead_smooths_a_bent_corridor_using_portal_geometry() {
+        let mut a = area(10, 0, 1, 0.0, 0.0, 0);
+        let mut b = area(20, 1, 1, 100.0, 0.0, 0);
+        let mut c = area(30, 2, 1, 100.0, 100.0, 0);
+        let mut d = area(40, 3, 0, 200.0, 100.0, 0);
+        a.half_width = 50.0;
+        a.half_depth = 20.0;
+        b.half_width = 50.0;
+        b.half_depth = 50.0;
+        c.half_width = 50.0;
+        c.half_depth = 50.0;
+        d.half_width = 50.0;
+        d.half_depth = 50.0;
+        let connections = [
+            SpawnAiNavConnectionSnapshot {
+                struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+                from_area_id: 10,
+                to_area_id: 20,
+                flags: 0,
+                traversal_cost: 100.0,
+                portal_center: SpawnAiVec3 { x: 50.0, y: 0.0, z: 0.0 },
+            },
+            SpawnAiNavConnectionSnapshot {
+                struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+                from_area_id: 20,
+                to_area_id: 30,
+                flags: 0,
+                traversal_cost: 100.0,
+                portal_center: SpawnAiVec3 { x: 100.0, y: 50.0, z: 0.0 },
+            },
+            SpawnAiNavConnectionSnapshot {
+                struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+                from_area_id: 30,
+                to_area_id: 40,
+                flags: 0,
+                traversal_cost: 100.0,
+                portal_center: SpawnAiVec3 { x: 150.0, y: 100.0, z: 0.0 },
+            },
+        ];
+        let graph = NavGraph::from_snapshot(&[a, b, c, d], &connections)
+            .expect("valid bent corridor");
+
+        let target = graph.route_lookahead_target(
+            SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 },
+            10,
+            &[10, 20, 30, 40],
+            1,
+            SpawnAiVec3 { x: 200.0, y: 100.0, z: 0.0 },
+        ).expect("corridor target");
+        assert!((target.x - 50.0).abs() < 0.1);
+        assert!((target.y - 2.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn route_lookahead_does_not_shortcut_between_stacked_floors() {
+        let mut a = area(10, 0, 1, 0.0, 0.0, 0);
+        let mut b = area(20, 1, 1, 100.0, 0.0, 0);
+        let mut upper = area(30, 2, 0, 100.0, 100.0, 0);
+        a.half_width = 50.0;
+        a.half_depth = 20.0;
+        b.half_width = 50.0;
+        b.half_depth = 50.0;
+        upper.half_width = 50.0;
+        upper.half_depth = 50.0;
+        upper.center.z = 96.0;
+        let connections = [
+            SpawnAiNavConnectionSnapshot {
+                struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+                from_area_id: 10,
+                to_area_id: 20,
+                flags: 0,
+                traversal_cost: 100.0,
+                portal_center: SpawnAiVec3 { x: 50.0, y: 0.0, z: 0.0 },
+            },
+            SpawnAiNavConnectionSnapshot {
+                struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+                from_area_id: 20,
+                to_area_id: 30,
+                flags: 0,
+                traversal_cost: 100.0,
+                portal_center: SpawnAiVec3 { x: 100.0, y: 50.0, z: 48.0 },
+            },
+        ];
+        let graph = NavGraph::from_snapshot(&[a, b, upper], &connections)
+            .expect("valid stacked corridor");
+
+        let target = graph.route_lookahead_target(
+            SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 },
+            10,
+            &[10, 20, 30],
+            1,
+            SpawnAiVec3 { x: 100.0, y: 100.0, z: 96.0 },
+        ).expect("height-limited corridor target");
+        assert!(target.x < 150.0);
+        assert!(target.y < 60.0);
     }
 
     #[test]
