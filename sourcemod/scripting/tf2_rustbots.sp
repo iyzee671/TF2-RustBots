@@ -661,8 +661,11 @@ void ApplyLocalHullSteering(int client, float desiredYaw, float &commandYaw, flo
     float hullMins[3];
     float hullMaxs[3];
     GetClientAbsOrigin(client, origin);
-    GetClientMins(client, clientMins);
-    GetClientMaxs(client, clientMaxs);
+    if (!TF2RustBots_GetBotHull(client, clientMins, clientMaxs))
+    {
+        ResetLocalSteering(client);
+        return;
+    }
 
     // Keep the full player width and upper-body height, but omit the lowest
     // 18 units. TF2 movement can step over small lips within that height;
@@ -748,7 +751,36 @@ bool TraceBotHeading(int client, const float origin[3], const float hullMins[3],
     start[2] = origin[2];
     end[0] = origin[0] + Cosine(radians) * TF2RB_LOCAL_AVOIDANCE_DISTANCE;
     end[1] = origin[1] + Sine(radians) * TF2RB_LOCAL_AVOIDANCE_DISTANCE;
+
+    // Sample the floor at the far end of this candidate heading. Follow a
+    // moderate ground-height change during the sweep so sloped displacement
+    // surfaces are not treated like vertical walls by a level trace.
+    float groundStart[3];
+    float groundEnd[3];
+    float groundPosition[3];
+    groundStart[0] = end[0];
+    groundStart[1] = end[1];
+    groundStart[2] = origin[2] + 64.0;
+    groundEnd[0] = end[0];
+    groundEnd[1] = end[1];
+    groundEnd[2] = origin[2] - 64.0;
+    TR_TraceRayFilter(
+        groundStart,
+        groundEnd,
+        MASK_PLAYERSOLID,
+        RayType_EndPoint,
+        TraceFilter_LocalAvoidance,
+        client);
     end[2] = origin[2];
+    if (TR_DidHit() && !TR_StartSolid())
+    {
+        TR_GetEndPosition(groundPosition);
+        float groundDelta = groundPosition[2] - origin[2];
+        if (FloatAbs(groundDelta) <= 48.0)
+        {
+            end[2] = groundPosition[2];
+        }
+    }
 
     TR_TraceHullFilter(
         start,
