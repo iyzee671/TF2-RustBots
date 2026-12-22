@@ -1666,6 +1666,65 @@ mod tests {
         assert_eq!(arrived_action.side_move, 0.0);
     }
 
+    #[test]
+    fn v2_bot_advances_on_portal_crossing_and_reaches_projected_goal() {
+        let mut context = navigation_test_context();
+        let mut bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        bot.flags |= SPAWN_AI_BOT_NAVIGATION_V2;
+
+        let start = navigation_test_player(0.0, 77);
+        let first = context.action_for_bot(&bot, Some(&start), 1.0);
+        assert!(first.forward_move > 0.0);
+        assert_eq!(first.navigation_debug_reason, SPAWN_AI_DEBUG_MOVING);
+        assert!(!context.bot_navigation.contains_key(&2));
+        assert_eq!(
+            context.bot_navigation_v2.get(&2).unwrap()
+                .follower.as_ref().unwrap().current_area_id(),
+            10
+        );
+
+        // The first portal is centred at x=50. Crossing more than 24 units
+        // through its plane advances the explicit V2 route cursor.
+        let first_crossing = navigation_test_player(80.0, 77);
+        let second = context.action_for_bot(&bot, Some(&first_crossing), 1.1);
+        assert!(second.forward_move > 0.0);
+        assert_eq!(
+            context.bot_navigation_v2.get(&2).unwrap()
+                .follower.as_ref().unwrap().current_area_id(),
+            20
+        );
+
+        // The second portal is centred at x=150. Once crossed, V2 uses the
+        // same reachable-goal projection as the existing graph follower.
+        let second_crossing = navigation_test_player(180.0, 77);
+        let arrived = context.action_for_bot(&bot, Some(&second_crossing), 1.2);
+        assert_eq!(arrived.navigation_debug_reason, SPAWN_AI_DEBUG_GOAL_REACHED);
+        assert_eq!(arrived.forward_move, 0.0);
+        assert!(context.bot_navigation_v2.get(&2).unwrap()
+            .follower.as_ref().unwrap().is_complete());
+    }
+
+    #[test]
+    fn navigation_mode_switch_clears_the_other_followers_state() {
+        let mut context = navigation_test_context();
+        let mut bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        let player = navigation_test_player(0.0, 77);
+
+        context.action_for_bot(&bot, Some(&player), 1.0);
+        assert!(context.bot_navigation.contains_key(&2));
+        assert!(!context.bot_navigation_v2.contains_key(&2));
+
+        bot.flags |= SPAWN_AI_BOT_NAVIGATION_V2;
+        context.action_for_bot(&bot, Some(&player), 1.1);
+        assert!(!context.bot_navigation.contains_key(&2));
+        assert!(context.bot_navigation_v2.contains_key(&2));
+
+        bot.flags &= !SPAWN_AI_BOT_NAVIGATION_V2;
+        context.action_for_bot(&bot, Some(&player), 1.2);
+        assert!(context.bot_navigation.contains_key(&2));
+        assert!(!context.bot_navigation_v2.contains_key(&2));
+    }
+
     fn navigation_detour_context() -> SpawnAiContext {
         let areas = [
             SpawnAiNavAreaSnapshot {
