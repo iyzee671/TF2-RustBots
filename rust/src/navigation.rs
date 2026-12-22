@@ -20,6 +20,12 @@ const NAV_AREA_AVOID: u32 = crate::abi::SPAWN_AI_NAV_AVOID;
 const NAV_AREA_PRECISE: u32 = crate::abi::SPAWN_AI_NAV_PRECISE;
 const NAV_AVOID_COST_MULTIPLIER: f32 = 4.0;
 const NAV_CONNECTION_JUMP_UP: u32 = crate::abi::SPAWN_AI_NAV_CONNECTION_JUMP_UP;
+const NAV_CONNECTION_DROP_DOWN: u32 = crate::abi::SPAWN_AI_NAV_CONNECTION_DROP_DOWN;
+const NAV_CONNECTION_UNTRAVERSABLE_UP: u32 =
+    crate::abi::SPAWN_AI_NAV_CONNECTION_UNTRAVERSABLE_UP;
+const NAV_CONNECTION_UNTRAVERSABLE_DROP: u32 =
+    crate::abi::SPAWN_AI_NAV_CONNECTION_UNTRAVERSABLE_DROP;
+const NAV_JUMP_COST_MULTIPLIER: f32 = 2.0;
 const COST_EPSILON: f32 = 0.000_01;
 
 #[derive(Clone, Copy, Debug)]
@@ -355,6 +361,9 @@ impl NavGraph {
             for edge in &self.nodes[current_index].edges {
                 let next_index = edge.to;
                 if visited[next_index]
+                    || edge.flags
+                        & (NAV_CONNECTION_UNTRAVERSABLE_UP
+                            | NAV_CONNECTION_UNTRAVERSABLE_DROP) != 0
                     || self.nodes[next_index].flags
                         & (NAV_AREA_BLOCKED | NAV_AREA_OBSTACLE_TOP) != 0
                 {
@@ -495,10 +504,12 @@ impl NavGraph {
             let edge = from_node.edges.iter()
                 .find(|edge| self.nodes[edge.to].id == to_area_id)?;
             let jump_required = self.transition_requires_jump(from_area_id, to_area_id);
+            let drop_down_transition = self.transition_is_drop_down(from_area_id, to_area_id);
             let transition_flags = from_node.flags | to_node.flags;
             let obstacle_top_transition = transition_flags & NAV_AREA_OBSTACLE_TOP != 0;
             let precise_transition = transition_flags & NAV_AREA_PRECISE != 0;
             let special_transition = jump_required
+                || drop_down_transition
                 || obstacle_top_transition
                 || precise_transition;
             let (left, right) = if special_transition {
@@ -660,8 +671,26 @@ impl NavGraph {
         })
     }
 
+    /// Whether this directed transition is a supported fall from the source
+    /// area to a lower destination area.
+    pub(crate) fn transition_is_drop_down(
+        &self,
+        from_area_id: u32,
+        to_area_id: u32,
+    ) -> bool {
+        let Some(&from_index) = self.area_index.get(&from_area_id) else {
+            return false;
+        };
+        self.nodes[from_index]
+            .edges
+            .iter()
+            .find(|edge| self.nodes[edge.to].id == to_area_id)
+            .map(|edge| edge.flags & NAV_CONNECTION_DROP_DOWN != 0)
+            .unwrap_or(false)
+    }
+
     /// A jump attribute on either side of a transition marks this traversal
-    /// as requiring a jump, as represented in the extracted navmesh.
+    /// as requiring a jump, except for directed drop-down edges.
     pub(crate) fn transition_requires_jump(
         &self,
         from_area_id: u32,
@@ -673,6 +702,21 @@ impl NavGraph {
         let Some(&to_index) = self.area_index.get(&to_area_id) else {
             return false;
         };
+        let edge = self.nodes[from_index]
+            .edges
+            .iter()
+            .find(|edge| self.nodes[edge.to].id == to_area_id);
+        let Some(edge) = edge else {
+            return false;
+        };
+        if edge.flags
+            & (NAV_CONNECTION_DROP_DOWN
+                | NAV_CONNECTION_UNTRAVERSABLE_UP
+                | NAV_CONNECTION_UNTRAVERSABLE_DROP) != 0
+        {
+            return false;
+        }
+
         let transition_area_flags =
             self.nodes[from_index].flags | self.nodes[to_index].flags;
         if transition_area_flags & NAV_AREA_OBSTACLE_TOP != 0 {
@@ -687,12 +731,7 @@ impl NavGraph {
             return false;
         }
 
-        let edge_requires_jump = self.nodes[from_index]
-            .edges
-            .iter()
-            .find(|edge| self.nodes[edge.to].id == to_area_id)
-            .map(|edge| edge.flags & NAV_CONNECTION_JUMP_UP != 0)
-            .unwrap_or(false);
+        let edge_requires_jump = edge.flags & NAV_CONNECTION_JUMP_UP != 0;
         edge_requires_jump || transition_area_flags & NAV_AREA_JUMP != 0
     }
 
@@ -791,6 +830,9 @@ impl NavGraph {
                     self.nodes[next].id,
                 );
                 if avoided_edges.contains(&transition)
+                    || edge.flags
+                        & (NAV_CONNECTION_UNTRAVERSABLE_UP
+                            | NAV_CONNECTION_UNTRAVERSABLE_DROP) != 0
                     || self.nodes[next].flags & NAV_AREA_BLOCKED != 0
                     // Obstacle-top areas are valid as the current area or an
                     // explicitly requested goal, but not as transit nodes.
@@ -800,14 +842,18 @@ impl NavGraph {
                     continue;
                 }
 
-                // Connection flags are preserved for traversal policies.
-                let _connection_flags = edge.flags;
+                // Mirror TF2's route preference: a jump-up is traversable
+                // below max jump height, but costs twice as much as walking.
+                let mut transition_cost = edge.traversal_cost;
+                if self.transition_requires_jump(transition.0, transition.1) {
+                    transition_cost *= NAV_JUMP_COST_MULTIPLIER;
+                }
                 // NAV_MESH_AVOID prefers other corridors when a safer
                 // alternative exists; it does not make the area impassable.
                 let area_cost = if self.nodes[next].flags & NAV_AREA_AVOID != 0 {
-                    edge.traversal_cost * NAV_AVOID_COST_MULTIPLIER
+                    transition_cost * NAV_AVOID_COST_MULTIPLIER
                 } else {
-                    edge.traversal_cost
+                    transition_cost
                 };
                 let tentative_g = current.g_score + area_cost;
                 if tentative_g + COST_EPSILON >= g_scores[next] {
@@ -1351,6 +1397,95 @@ mod tests {
 
         assert!(!graph.transition_requires_jump(10, 20));
         assert!(!graph.transition_requires_jump(20, 10));
+    }
+
+    #[test]
+    fn directed_drop_connections_are_valid_downhill_but_not_uphill() {
+        let mut high = area(10, 0, 1, 0.0, 0.0, 0);
+        high.center.z = 128.0;
+        let low = area(20, 1, 1, 200.0, 0.0, 0);
+        let mut down = connection(10, 20, 200.0);
+        down.flags = NAV_CONNECTION_DROP_DOWN;
+        let mut up = connection(20, 10, 200.0);
+        up.flags = NAV_CONNECTION_UNTRAVERSABLE_UP;
+        let graph = NavGraph::from_snapshot(&[high, low], &[down, up])
+            .expect("valid directed drop graph");
+
+        assert_eq!(
+            graph.find_path(10, 20, 16),
+            PathSearchResult::Found(vec![10, 20])
+        );
+        assert_eq!(graph.find_path(20, 10, 16), PathSearchResult::NotFound);
+        assert!(graph.transition_is_drop_down(10, 20));
+        assert!(!graph.transition_requires_jump(10, 20));
+        assert!(!graph.transition_is_drop_down(20, 10));
+    }
+
+    #[test]
+    fn random_goal_selection_does_not_select_an_unreachable_roof() {
+        let low = area(10, 0, 1, 0.0, 0.0, 0);
+        let mut high = area(20, 1, 0, 200.0, 0.0, 0);
+        high.center.z = 128.0;
+        let mut uphill = connection(10, 20, 200.0);
+        uphill.flags = NAV_CONNECTION_UNTRAVERSABLE_UP;
+        let graph = NavGraph::from_snapshot(&[low, high], &[uphill])
+            .expect("valid one-way climb graph");
+
+        assert_eq!(
+            graph.random_reachable_goal(
+                SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 },
+                96.0,
+                1024.0,
+                7,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn drop_down_transition_is_a_funnel_boundary_and_never_jumps() {
+        let mut high = area(10, 0, 1, 0.0, 0.0, NAV_AREA_JUMP);
+        high.center.z = 128.0;
+        let low = area(20, 1, 1, 100.0, 0.0, 0);
+        let goal = area(30, 2, 0, 200.0, 100.0, 0);
+        let mut down = connection(10, 20, 100.0);
+        down.flags = NAV_CONNECTION_DROP_DOWN;
+        down.portal_center = SpawnAiVec3 { x: 50.0, y: 0.0, z: 128.0 };
+        let onward = connection(20, 30, 141.4);
+        let graph = NavGraph::from_snapshot(&[high, low, goal], &[down, onward])
+            .expect("valid drop-down corridor");
+
+        assert!(!graph.transition_requires_jump(10, 20));
+        let target = graph.route_lookahead_target(
+            SpawnAiVec3 { x: 0.0, y: 0.0, z: 128.0 },
+            10,
+            &[10, 20, 30],
+            1,
+            SpawnAiVec3 { x: 200.0, y: 100.0, z: 0.0 },
+        ).expect("drop-down portal target");
+        assert!((target.x - 50.0).abs() < 0.001);
+        assert!(target.y.abs() < 0.001);
+        assert!((target.z - 128.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn jump_up_edges_are_penalized_so_walkable_routes_are_preferred() {
+        let start = area(10, 0, 2, 0.0, 0.0, 0);
+        let mid = area(20, 2, 1, 0.0, 100.0, 0);
+        let goal = area(30, 3, 0, 100.0, 0.0, 0);
+        let mut jump = connection(10, 30, 100.0);
+        jump.flags = NAV_CONNECTION_JUMP_UP;
+        let walk_first = connection(10, 20, 80.0);
+        let walk_second = connection(20, 30, 80.0);
+        let graph = NavGraph::from_snapshot(
+            &[start, mid, goal],
+            &[jump, walk_first, walk_second],
+        ).expect("valid jump preference graph");
+
+        assert_eq!(
+            graph.find_path(10, 30, 16),
+            PathSearchResult::Found(vec![10, 20, 30])
+        );
     }
 
     #[test]
