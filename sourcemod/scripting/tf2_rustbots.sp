@@ -14,7 +14,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.23.0",
+    version = "0.24.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -30,6 +30,7 @@ ConVar g_hLocalAvoidance;
 ConVar g_hVisualizePaths;
 ConVar g_hDebugDiagnostics;
 ConVar g_hNavigationV2;
+ConVar g_hAutoCapturePoint;
 int g_PathBeamSprite = 0;
 float g_DiagnosticNextPrint[MAXPLAYERS + 1];
 float g_DiagnosticPreviousOrigin[MAXPLAYERS + 1][3];
@@ -41,9 +42,16 @@ bool g_WanderGoalActive[MAXPLAYERS + 1];
 bool g_WanderManualOverride[MAXPLAYERS + 1];
 bool g_BotGoalActive[MAXPLAYERS + 1];
 float g_BotGoal[MAXPLAYERS + 1][3];
+bool g_ManualGoalOverride[MAXPLAYERS + 1];
+bool g_ObjectiveGoalActive[MAXPLAYERS + 1];
+int g_ObjectivePointEntity[MAXPLAYERS + 1];
+bool g_ObjectiveFailureLogged[MAXPLAYERS + 1];
 float g_WanderGoal[MAXPLAYERS + 1][3];
 float g_WanderLastOrigin[MAXPLAYERS + 1][3];
 float g_WanderLastProgressTime[MAXPLAYERS + 1];
+
+#define TF2RB_OBJECTIVE_UPDATE_INTERVAL 1.0
+#define TF2RB_OBJECTIVE_GOAL_EPSILON 32.0
 
 #define TF2RB_WANDER_MIN_DISTANCE 384.0
 #define TF2RB_WANDER_MAX_DISTANCE 4096.0
@@ -124,12 +132,23 @@ public void OnPluginStart()
         true,
         1.0);
     HookConVarChange(g_hNavigationV2, OnNavigationV2Changed);
+    g_hAutoCapturePoint = CreateConVar(
+        "sm_rustbots_capture_point",
+        "0",
+        "When enabled, managed bots automatically move toward the nearest unlocked TF2 control point.",
+        FCVAR_NOTIFY,
+        true,
+        0.0,
+        true,
+        1.0);
+    HookConVarChange(g_hAutoCapturePoint, OnCapturePointChanged);
 
     CreateTimer(1.0, Timer_AutoWander, _, TIMER_REPEAT);
+    CreateTimer(TF2RB_OBJECTIVE_UPDATE_INTERVAL, Timer_AutoCapturePoint, _, TIMER_REPEAT);
     CreateTimer(TF2RB_PATH_VISUALIZE_INTERVAL, Timer_VisualizeBotPaths, _, TIMER_REPEAT);
 
     PrintToServer(
-        "[TF2-RustBots] Stage 4G ready; ABI %d. Use sm_rustbots_add, sm_rustbots_goto or sm_rustbots_wander. Navigation V2 is disabled by default.",
+        "[TF2-RustBots] Stage 4P ready; ABI %d. Use sm_rustbots_add, sm_rustbots_capture_point, sm_rustbots_goto or sm_rustbots_wander. Navigation V2 is disabled by default.",
         TF2RustBots_GetAbiVersion());
 }
 
@@ -260,6 +279,10 @@ public void Frame_InitializeBot(any userId)
     g_WanderGoalActive[bot] = false;
     g_WanderManualOverride[bot] = false;
     g_BotGoalActive[bot] = false;
+    g_ManualGoalOverride[bot] = false;
+    g_ObjectiveGoalActive[bot] = false;
+    g_ObjectivePointEntity[bot] = -1;
+    g_ObjectiveFailureLogged[bot] = false;
 
     PrintToServer(
         "[TF2-RustBots] Managed bot ready: %N (client %d, userid %d).",
@@ -509,6 +532,9 @@ public Action Command_Goto(int client, int args)
     g_WanderManualOverride[bot] = true;
     g_WanderGoalActive[bot] = false;
     g_BotGoalActive[bot] = true;
+    g_ManualGoalOverride[bot] = true;
+    g_ObjectiveGoalActive[bot] = false;
+    g_ObjectivePointEntity[bot] = -1;
     for (int axis = 0; axis < 3; axis++)
     {
         g_BotGoal[bot][axis] = goal[axis];
@@ -543,6 +569,9 @@ public Action Command_Stop(int client, int args)
     g_WanderManualOverride[bot] = true;
     g_WanderGoalActive[bot] = false;
     g_BotGoalActive[bot] = false;
+    g_ManualGoalOverride[bot] = true;
+    g_ObjectiveGoalActive[bot] = false;
+    g_ObjectivePointEntity[bot] = -1;
     ReplyToCommand(client,
         "[TF2-RustBots] Cleared destination for %N; movement will stop on its next command tick.",
         bot);
@@ -1261,6 +1290,10 @@ void ClearBotState(int client)
     g_WanderGoalActive[client] = false;
     g_WanderManualOverride[client] = false;
     g_BotGoalActive[client] = false;
+    g_ManualGoalOverride[client] = false;
+    g_ObjectiveGoalActive[client] = false;
+    g_ObjectivePointEntity[client] = -1;
+    g_ObjectiveFailureLogged[client] = false;
     g_WanderLastProgressTime[client] = 0.0;
     for (int axis = 0; axis < 3; axis++)
     {
@@ -1282,6 +1315,180 @@ public void OnNavigationV2Changed(ConVar convar, const char[] oldValue, const ch
         PrintToServer(
             "[TF2-RustBots] Navigation V2 disabled; the existing V1 Rust follower is active.");
     }
+}
+
+public void OnCapturePointChanged(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+    bool enabled = StringToInt(newValue) != 0;
+
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!IsTrackedBotCurrent(client))
+        {
+            continue;
+        }
+
+        if (enabled)
+        {
+            // Entering objective mode takes control from any previous wander
+            // or manual destination. A later explicit goto/stop overrides it.
+            TF2RustBots_ClearBotGoal(client);
+            g_WanderGoalActive[client] = false;
+            g_WanderManualOverride[client] = true;
+            g_BotGoalActive[client] = false;
+            g_ManualGoalOverride[client] = false;
+            g_ObjectiveGoalActive[client] = false;
+            g_ObjectivePointEntity[client] = -1;
+            g_ObjectiveFailureLogged[client] = false;
+        }
+        else
+        {
+            if (g_ObjectiveGoalActive[client])
+            {
+                TF2RustBots_ClearBotGoal(client);
+                g_BotGoalActive[client] = false;
+            }
+
+            g_ObjectiveGoalActive[client] = false;
+            g_ObjectivePointEntity[client] = -1;
+            g_ObjectiveFailureLogged[client] = false;
+            g_WanderManualOverride[client] =
+                !(g_hAutoWander != null && g_hAutoWander.BoolValue);
+        }
+    }
+
+    if (enabled)
+    {
+        PrintToServer("[TF2-RustBots] Automatic control-point seeking enabled. Manual goto/stop still overrides individual bots.");
+    }
+    else
+    {
+        PrintToServer("[TF2-RustBots] Automatic control-point seeking disabled.");
+    }
+}
+
+public Action Timer_AutoCapturePoint(Handle timer)
+{
+    if (g_hAutoCapturePoint == null || !g_hAutoCapturePoint.BoolValue)
+    {
+        return Plugin_Continue;
+    }
+
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!IsTrackedBotCurrent(client) || g_ManualGoalOverride[client])
+        {
+            continue;
+        }
+
+        int targetEntity = -1;
+        float targetPosition[3];
+        if (!FindNearestUnlockedControlPoint(client, targetEntity, targetPosition))
+        {
+            if (g_ObjectiveGoalActive[client])
+            {
+                TF2RustBots_ClearBotGoal(client);
+                g_BotGoalActive[client] = false;
+                g_ObjectiveGoalActive[client] = false;
+                g_ObjectivePointEntity[client] = -1;
+                PrintToServer("[TF2-RustBots] %N has no unlocked control point; objective movement paused.", client);
+            }
+            continue;
+        }
+
+        bool sameTarget = g_ObjectiveGoalActive[client]
+            && g_ObjectivePointEntity[client] == targetEntity;
+        if (sameTarget)
+        {
+            float dx = targetPosition[0] - g_BotGoal[client][0];
+            float dy = targetPosition[1] - g_BotGoal[client][1];
+            float dz = targetPosition[2] - g_BotGoal[client][2];
+            if (dx * dx + dy * dy + dz * dz
+                <= TF2RB_OBJECTIVE_GOAL_EPSILON * TF2RB_OBJECTIVE_GOAL_EPSILON)
+            {
+                continue;
+            }
+        }
+
+        if (!TF2RustBots_SetBotGoal(
+            client,
+            targetPosition[0],
+            targetPosition[1],
+            targetPosition[2]))
+        {
+            if (!g_ObjectiveFailureLogged[client])
+            {
+                LogError("[TF2-RustBots] Could not assign control-point goal for %N (entity %d).",
+                    client, targetEntity);
+                g_ObjectiveFailureLogged[client] = true;
+            }
+            continue;
+        }
+
+        g_ObjectiveFailureLogged[client] = false;
+        g_WanderGoalActive[client] = false;
+        g_BotGoalActive[client] = true;
+        g_ObjectiveGoalActive[client] = true;
+        g_ObjectivePointEntity[client] = targetEntity;
+
+        g_BotGoal[client][0] = targetPosition[0];
+        g_BotGoal[client][1] = targetPosition[1];
+        g_BotGoal[client][2] = targetPosition[2];
+
+        PrintToServer("[TF2-RustBots] %N moving toward unlocked control point entity %d at (%.0f, %.0f, %.0f).",
+            client, targetEntity,
+            targetPosition[0], targetPosition[1], targetPosition[2]);
+    }
+
+    return Plugin_Continue;
+}
+
+bool FindNearestUnlockedControlPoint(int client, int &pointEntity, float goal[3])
+{
+    pointEntity = -1;
+
+    if (!IsTrackedBotCurrent(client))
+    {
+        return false;
+    }
+
+    float botOrigin[3];
+    GetClientAbsOrigin(client, botOrigin);
+
+    float bestDistanceSquared = 999999999.0;
+    int entity = -1;
+    while ((entity = FindEntityByClassname(entity, "team_control_point")) != -1)
+    {
+        if (!IsValidEntity(entity)
+            || !HasEntProp(entity, Prop_Data, "m_bLocked")
+            || !HasEntProp(entity, Prop_Send, "m_vecOrigin"))
+        {
+            continue;
+        }
+
+        if (GetEntProp(entity, Prop_Data, "m_bLocked") != 0)
+        {
+            continue;
+        }
+
+        float candidate[3];
+        GetEntPropVector(entity, Prop_Send, "m_vecOrigin", candidate);
+
+        float dx = candidate[0] - botOrigin[0];
+        float dy = candidate[1] - botOrigin[1];
+        float dz = candidate[2] - botOrigin[2];
+        float distanceSquared = dx * dx + dy * dy + dz * dz;
+        if (distanceSquared < bestDistanceSquared)
+        {
+            bestDistanceSquared = distanceSquared;
+            pointEntity = entity;
+            goal[0] = candidate[0];
+            goal[1] = candidate[1];
+            goal[2] = candidate[2];
+        }
+    }
+
+    return pointEntity != -1;
 }
 
 public void OnAutoWanderChanged(ConVar convar, const char[] oldValue, const char[] newValue)
@@ -1310,7 +1517,9 @@ public void OnAutoWanderChanged(ConVar convar, const char[] oldValue, const char
 
 public Action Timer_AutoWander(Handle timer)
 {
-    if (g_hAutoWander == null || !g_hAutoWander.BoolValue)
+    if (g_hAutoWander == null
+        || !g_hAutoWander.BoolValue
+        || (g_hAutoCapturePoint != null && g_hAutoCapturePoint.BoolValue))
     {
         return Plugin_Continue;
     }
