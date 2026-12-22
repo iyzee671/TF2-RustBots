@@ -52,7 +52,9 @@ The repository includes:
 - a versioned C ABI path-query function and C++ bridge;
 - Rust-owned per-bot route state and portal-based movement actions;
 - grounded single-jump actions for navmesh transitions marked as jump-required;
-- grounded jump retries when movement is stuck, followed by the existing alternate-edge reroute fallback;
+- waypoint-progress stuck detection with grounded jump retries, bidirectional blocked-portal avoidance, and A* detour fallback;
+- Rust selection of random, graph-reachable nav-area centres for automatic bot wandering;
+- opt-in SourceMod `sm_rustbots_wander` ConVar with arrival and long-stall retargeting;
 - SourceMod `goto` / `stop` goal commands and a read-only `sm_rustbots_path` diagnostic;
 - Windows and Linux CI for Rust tests, a linked route-following ABI smoke test, and SourceMod extension compilation/linking.
 
@@ -68,7 +70,7 @@ The admin interface now supports `sm_rustbots_goto <bot_client> <x> <y> <z>` and
 
 For each transition Rust uses the extracted connection portal, with a small offset into the next area so the bot doesn't aim to stop on the shared boundary. If the bot enters an area outside its route, Rust attempts a new route from that area. Movement and yaw are returned as ordinary action records; SourcePawn applies only those flagged fields to `OnPlayerRunCmd`. A destination within the arrival tolerance produces zero movement, and clearing a goal also produces a stop action.
 
-The first locomotion pass uses a fixed 300-unit forward command, immediate yaw alignment, and ordinary walking transitions. It detects lack of horizontal (XY) progress after 0.85 seconds without moving at least 16 units. Vertical jump arcs do not count as progress, so a bot cannot keep the recovery timer alive by repeatedly rising and falling in place. Recovery now sends a one-command jump pulse when the bot is grounded, while preserving forward movement; it retries on a later stuck interval, up to two pulses per blockage. If the bot is still stuck after both attempts, Rust excludes the current directed nav transition and runs A* again to find another route. The excluded transition remains avoided for that bot's current goal, and the bot stops if no alternate route exists. This is a graph-level heuristic, not physical hull-trace steering; it can route around a prop only when the static navmesh contains an alternate corridor. Jump hints for navmesh transitions are covered separately in Stage 4E, and stuck-triggered jumping is detailed in Stage 4F. Ladders, crouch traversal, class-specific speed/dodge behavior, collision-aware steering, dynamic blockers and combat behavior remain outside this milestone.
+The first locomotion pass uses a fixed 300-unit forward command, immediate yaw alignment, and ordinary walking transitions. Stuck detection now measures whether the bot is getting closer to its active portal waypoint: after 0.85 seconds without at least 16 units of improvement in horizontal distance, recovery triggers. Lateral shuffling, small circles, and vertical jump arcs do not count as progress. It first sends up to two one-command grounded jump pulses while preserving forward movement. If those fail, Rust excludes the blocked directed nav connection in both directions and runs A* again to find another route. If no alternate route exists, the bot stops instead of retrying the same portal. This remains a graph-level heuristic rather than physical hull-trace steering; it can route around a prop only when the static navmesh contains another corridor. Jump hints for navmesh transitions are covered separately in Stage 4E, and stuck-triggered jumping is detailed in Stage 4F. Ladders, crouch traversal, class-specific speed/dodge behavior, collision-aware steering, dynamic blockers and combat behavior remain outside this milestone.
 ### Stage 4E — jump traversal from navmesh edge discontinuities
 
 Version 0.8.0 introduced grounded single-jump button actions for areas explicitly marked `NAV_MESH_JUMP`. Live testing on Harvest showed that this was insufficient for the red top balcony: the ground and balcony are connected in the navmesh, but the window opening itself has no navmesh area and the relevant connected areas are not necessarily marked with that area attribute.
@@ -82,9 +84,15 @@ This remains basic single-jump traversal: Scout double-jumps, drops, ladders, cr
 
 ### Stage 4F — jump-first stuck recovery
 
-Version 0.11.0 fixes the stuck detector so vertical jump motion no longer counts as route progress. Previously, repeated rises and falls of more than 16 units could continually reset the timer and prevent recovery from running, especially when approaching an obstruction from its taller side. The detector now measures horizontal (XY) displacement only. Changes in the nearest nav-area ID during a jump arc also no longer reset the stuck timer or jump-attempt counter; actual horizontal movement is what resets those attempts. A portal directly above or below the bot no longer triggers an early return: the bot preserves its current yaw, avoids arbitrary horizontal movement, and still runs jump/stuck recovery. After 0.85 seconds without at least 16 units of horizontal progress, Rust sends a one-command `IN_JUMP` pulse if the bot is grounded, while keeping the 300-unit forward movement command active. If the bot remains stuck, it can make a second jump attempt at the next stuck interval. If both attempts fail, the existing directed-edge blacklist and A* alternate-route recovery runs. When the bot is airborne at a stuck check, the jump is deferred until a later grounded check. Actual horizontal movement resets the attempt count.
+Version 0.12.0 tightens the recovery trigger to require progress toward the active portal waypoint, rather than arbitrary horizontal movement. The bot must reduce its horizontal distance to that waypoint by at least 16 units within 0.85 seconds. This prevents lateral shuffling around a prop handle from continually resetting the timer. The route anchor is also held stable across airborne nearest-area snaps, so jumping between overlapping lower/upper nav areas cannot replace the planned route. When two grounded jump attempts fail, Rust blacklists both directed versions of the blocked area pair before running A* again; this prevents a later reverse trip from retrying the same physical opening. If no alternate route exists, the bot stops rather than continuing to jump at the same obstruction. Portals with almost no horizontal offset still run recovery while preserving the bot's current yaw. The Rust regression tests cover vertical jump arcs, airborne nav-area snaps, lateral shuffling, vertical-only portal targets, two jump attempts and the alternate-route fallback.
 
-This jump is unconditional with respect to nav-area jump attributes and portal height: it is an obstacle-recovery action, not a prediction that the nav connection requires a jump. The fallback reroute prevents bots from repeatedly jumping forever at an obstruction they cannot clear. The Rust regression tests simulate repeated 24-unit vertical jump arcs without XY movement, including snaps between overlapping lower/upper nav areas, and verify that the detector still issues two grounded jump attempts and then reaches the alternate-route fallback. Existing tests also cover preservation of forward movement and waiting for grounded state. CI and live verification are pending. The first recommended Harvest test is a goal point under the terrace, which isolates ordinary stuck recovery from the more complex balcony/window traversal.
+This jump is unconditional with respect to nav-area jump attributes and portal height: it is an obstacle-recovery action, not a prediction that the nav connection requires a jump. Live testing is still needed on Harvest, especially from both sides of the terrace handle. The first two CI jobs' Rust and linked native tests cover route-progress thresholds, vertical snaps, bidirectional portal avoidance, and jump fallback; CI verification of the full 0.12.0 branch is tracked separately below.
+
+### Stage 4G — automatic random navmesh wandering
+
+Version 0.12.0 adds the opt-in ConVar `sm_rustbots_wander` (default `0`). Setting it to `1` makes every managed bot without a manual override choose a random reachable nav-area centre as its destination. Rust performs a directed-graph BFS from the bot's current nearest area, preferring candidate centres 384–4096 horizontal units away; if that range contains no reachable area, it falls back to another reachable area at least 96 units away. This uses the cached Rust-owned nav graph, not arbitrary random world coordinates.
+
+The SourcePawn timer checks destinations once per second. A bot receives a new destination when it comes within 96 horizontal units of its current target, or when it makes less than 48 units of horizontal movement for 12 seconds. Manual `sm_rustbots_goto` and `sm_rustbots_stop` take control of that bot while automatic wandering is enabled. Setting the ConVar back to `0` stops automatic retargeting but leaves an already assigned destination intact. The random-goal selector is covered by Rust tests and the linked C++/Rust ABI smoke test; the SourcePawn plugin still needs to be compiled locally and the wander behavior verified in live TF2.
 
 ## SourceMod extension API compatibility
 
@@ -125,7 +133,7 @@ Compile both plugins from `sourcemod/scripting/` with SourceMod's `spcomp.exe` a
 
 The `tf2_rustbots.inc` include declares the extension dependency and native interfaces, including grounded-state input and returned jump-button actions. Place the compiled `.smx` files under `tf/addons/sourcemod/plugins/`.
 
-Compile the plugin after updating the repository so the `sm_rustbots_path`, `sm_rustbots_goto` and `sm_rustbots_stop` commands and updated native declarations are included.
+Compile the plugin after updating the repository so the `sm_rustbots_path`, `sm_rustbots_goto`, `sm_rustbots_stop` commands, the `sm_rustbots_wander` ConVar and the random-goal native declaration are included.
 
 ## Test commands
 
@@ -134,6 +142,8 @@ Compile the plugin after updating the repository so the `sm_rustbots_path`, `sm_
     sm_rustbots_path <bot_client> <goal_x> <goal_y> <goal_z>
     sm_rustbots_goto <bot_client> <goal_x> <goal_y> <goal_z>
     sm_rustbots_stop <bot_client>
+    sm_rustbots_wander 1
+    sm_rustbots_wander 0
     sm_rustbots_remove
 
 The first command creates one RED Scout fake client. While it is in-game, the C++ extension reads its native player state through `IPlayerInfo` and forwards an immutable snapshot to Rust. The first successful bot tick after nav data is available also triggers the one-time-per-map navmesh copy and Rust graph build.
@@ -151,7 +161,7 @@ To query a route, use the bot's client index shown by `sm_rustbots_status` and s
 
 The example coordinates are placeholders; choose a goal point on the current map. A successful response prints the resolved start/goal area IDs and the ordered route area IDs. Status 6 means the Rust graph is not cached for this map, 7 means the start or goal could not be snapped within 512 units, 8 means no route exists, 9 means the 8,192-expansion budget was reached, and 3 means the route exceeds the 512-area diagnostic output buffer.
 
-The `path` command is diagnostic only. To move a bot, assign a destination with `goto`; use `stop` to clear it. Test with one bot and a nearby destination on the same floor first. The current locomotion pass supports ordinary walking, navmesh-hinted single jumps, and up to two grounded jump retries before stuck-route rerouting. It still does not climb ladders, crouch, use Scout double-jump, or perform physical collision-aware steering. The remove command kicks only bots created by this plugin. Plugin unload and map end also clean up project-owned bots.
+The `path` command is diagnostic only. To move a bot manually, assign a destination with `goto`; use `stop` to clear it. To enable automatic navigation, run `sm_rustbots_wander 1`; use `sm_rustbots_wander 0` to disable automatic retargeting. The ConVar defaults to `0`. It selects only graph-reachable nav-area centres, uses the preferred 384–4096-unit distance band when possible, and retargets on arrival or after 12 seconds without horizontal movement. Manual `goto` and `stop` override auto-wander for the affected bot until the ConVar is toggled off and back on. The current locomotion pass supports ordinary walking, navmesh-hinted single jumps, and up to two grounded jump retries before bidirectional blocked-portal avoidance and A* rerouting. It still does not climb ladders, crouch, use Scout double-jump, or perform physical collision-aware steering. The remove command kicks only bots created by this plugin. Plugin unload and map end also clean up project-owned bots.
 
 ## Migration principles
 
@@ -181,10 +191,12 @@ The `path` command is diagnostic only. To move a bot, assign a destination with 
 | Rust nearest-area snapping and route-query FFI | Implemented; Rust unit tests and linked C++/Rust smoke test cover successful routes, snap failures, and expansion limits |
 | SourceMod read-only route diagnostic command | Live-tested: route from area 2 to area 162 over 34 areas |
 | Rust portal-based per-bot route following | Implemented; unit tests cover movement output, route progression and stop behavior |
-| Progress-based stuck detection, jump-first recovery and alternate-edge rerouting | Implemented in 0.11.0; regression test ensures vertical jump arcs do not suppress jump attempts and A* fallback |
+| Waypoint-progress stuck detection, jump-first recovery and bidirectional portal rerouting | Implemented in 0.12.0; Rust regression tests cover lateral shuffling, vertical snaps, jump retries and A* fallback |
 | SourcePawn movement action application and goto/stop commands | Live-tested: ordinary walking and stuck rerouting |
 | Grounded single-jump traversal for jump-marked areas and upward navmesh edge discontinuities | Implemented in 0.9.0; Rust and ABI smoke tests added; live test pending |
-| Jump-first stuck recovery | Implemented in 0.11.0; vertical-motion, nav-area snap and vertical-only portal regression tests pass on Windows and Linux CI; live Harvest verification pending |
+| Random reachable navmesh goal selection | Implemented in Rust/C++ with Rust tests and linked ABI smoke coverage |
+| Automatic random navmesh wandering | Implemented in SourcePawn as opt-in `sm_rustbots_wander`; local plugin compilation and live TF2 verification pending |
+| Jump-first stuck recovery | Implemented in 0.12.0; route-progress and jump fallback tests pass on CI; live Harvest verification pending |
 | Physical obstacle avoidance / trace-based steering | Not implemented; current recovery reroutes over alternate navmesh connections only |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
