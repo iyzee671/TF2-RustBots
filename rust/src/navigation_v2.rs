@@ -404,6 +404,11 @@ impl PortalFollower {
         distance.is_finite().then_some(distance)
     }
 
+    /// Ordered area IDs for the immutable route behind this cursor.
+    pub(crate) fn route_area_ids(&self) -> &[u32] {
+        &self.corridor.area_ids
+    }
+
     pub(crate) fn current_area_id(&self) -> u32 {
         self.corridor.area_ids[self.next_portal]
     }
