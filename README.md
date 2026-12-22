@@ -134,8 +134,8 @@ The remove command kicks only bots created by this plugin. Plugin unload and map
 | Fake-client lifecycle and neutral command pipeline | Live-tested: create, register, update and remove |
 | Native player-state extraction through TF2 IPlayerInfo | Live-tested in TF2 listen server: native snapshots reach Rust and successful update counts increase |
 | Rust nav graph validation and bounded A* | Implemented; unit tests pass on Windows and Linux |
-| Native TF2 navmesh extraction and extension build | Windows and Linux CI compile/link pass; listen-server gamedata resolution pending |
-| Live navmesh graph acceptance in Rust | Pending |
+| Native TF2 navmesh extraction and extension build | Windows and Linux CI compile/link pass; live-tested in TF2 listen server: 1,200 areas and 5,273 walking connections copied |
+| Live navmesh graph acceptance in Rust | Live-tested: Rust accepts the navmesh snapshot while two managed bots continue receiving updates |
 | Actual movement and combat actions | Not started |
 
 ## Related project
