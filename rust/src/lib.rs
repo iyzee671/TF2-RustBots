@@ -1366,7 +1366,7 @@ mod tests {
         assert_eq!(state.route, vec![10, 30, 20]);
         assert_eq!(state.stuck_jump_attempts, 0);
 
-        let alternate = context.action_for_bot(&bot, Some(&airborne), 5.51);
+        let alternate = context.action_for_bot(&bot, Some(&airborne), 3.71);
         assert!(alternate.forward_move > 0.0);
         assert!((alternate.view_angles.y - 90.0).abs() < 0.001);
     }
