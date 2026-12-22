@@ -106,14 +106,6 @@ Version 0.14.0 preserves the TF2 `NAV_MESH_OBSTACLE_TOP` area attribute (display
 
 Because the current movement controller does not implement reliable obstacle climbing, A* treats obstacle-top areas as non-traversable intermediate nodes. They remain valid when the bot is already standing on one or when an administrator explicitly chooses one as the destination, but ordinary routes will go around them when a bypass exists. Automatic wandering neither selects obstacle-top areas as goals nor routes through them. Transitions touching an obstacle-top area do not emit speculative jump actions, and the corridor funnel stops at that portal instead of smoothing through the obstacle. The C ABI struct layout and ABI version remain unchanged. Rust regression tests cover bypass selection, endpoint exceptions and jump suppression; live Harvest validation around the terrace handle is still required.
 
-### Stage 4M — live navmesh route visualization
-
-Version 0.19.0 adds the opt-in SourceMod ConVar `sm_rustbots_visualize_paths` (default `0`). When enabled, a repeating timer requests a read-only A* route preview from each managed bot's current position to its currently assigned manual or automatic-wander destination, then draws the route as short-lived beam segments. Walking connections are green, jump-up connections orange, drop-down connections blue, and the final leg to the destination white. The preview follows extracted nav connection portal coordinates, so vertical drop transitions are visible rather than being represented only by area-centre lines.
-
-For server and network safety, the visualizer refreshes every 0.35 seconds and draws at most four managed bots and at most 64 edges per bot per refresh. Beams are sent as short-lived temp entities to in-game clients; it uses the TF2 laserbeam sprite and creates no permanent entities. Disable it with `sm_rustbots_visualize_paths 0`.
-
-This is a route preview reconstructed by the same read-only path-query native used by `sm_rustbots_path`; it does not expose Rust's private per-bot route cache or its stuck-recovery blacklist. It therefore shows the current graph route to the assigned goal, which can differ briefly from an already cached/replanned movement route. It does not affect bot movement. Live testing is needed to confirm beam visibility and usefulness on Harvest.
-
 ### Stage 4J — doorway and displacement collision steering
 
 Version 0.15.0 introduced local collision checks after Rust produces its navmesh heading. The SourcePawn command hook performs at most one check per bot every 0.12 seconds, sweeping the bot's live collision hull 64 units ahead with `MASK_PLAYERSOLID`. Hull mins/maxs come from TF2 `IPlayerInfo::GetPlayerMins/GetPlayerMaxs` through an extension native, rather than guessed class dimensions. A downward floor probe at each candidate heading adjusts the sweep's endpoint to follow moderate rises or drops in the ground. The lowest 18 units are omitted from this steering hull so small lips that TF2 can step over do not cause unnecessary detours.
@@ -135,6 +127,15 @@ The policy is directional: the high-to-low edge remains available for a fall, wh
 Version 0.18.0 fixes two inaccuracies in the first directed-edge pass. The maximum single-jump height is now 72 units, matching `CTFBotLocomotion::GetMaxJumpHeight()`; the old 41.8-unit value was incorrect. Portal elevation is now measured by reproducing the TF2 SDK's `CNavArea::ComputePortal` XY selection and source-edge clamping, then sampling the source and destination area elevations at their separate portal points. This preserves the engine's behavior even when connected nav rectangles have slightly mismatched extents and avoids the old fallback to area-centre Z values.
 
 The existing `sm_rustbots_path` diagnostic now prints each selected directed edge's measured `deltaZ`, flags and traversal class (`WALK`, `JUMP_UP`, `DROP_DOWN`, `UNREACHABLE_UP` or `UNREACHABLE_DROP`). This is diagnostic only; it does not change bot movement. It lets live testing establish whether a bot is being given an incorrect uphill edge or whether the graph route is correct but the movement controller fails to execute it. The C ABI snapshot layout and ABI version remain unchanged. Windows and Linux CI passed Rust tests, release builds, the C++ extension build, and the linked ABI smoke test. Local SourcePawn compilation and live Harvest validation are still required.
+
+### Stage 4M — live navmesh route visualization
+
+Version 0.19.0 adds the opt-in SourceMod ConVar `sm_rustbots_visualize_paths` (default `0`). When enabled, a repeating timer requests a read-only A* route preview from each managed bot's current position to its currently assigned manual or automatic-wander destination, then draws the route as short-lived beam segments. Walking connections are green, jump-up connections orange, drop-down connections blue, and the final leg to the destination white. The preview follows extracted nav connection portal coordinates, so vertical drop transitions are visible rather than being represented only by area-centre lines.
+
+For server and network safety, the visualizer refreshes every 0.35 seconds and draws at most four managed bots and at most 64 edges per bot per refresh. Beams are sent as short-lived temp entities to in-game clients; it uses the TF2 laserbeam sprite and creates no permanent entities. Disable it with `sm_rustbots_visualize_paths 0`.
+
+This is a route preview reconstructed by the same read-only path-query native used by `sm_rustbots_path`; it does not expose Rust's private per-bot route cache or its stuck-recovery blacklist. It therefore shows the current graph route to the assigned goal, which can differ briefly from an already cached/replanned movement route. It does not affect bot movement. Live testing is needed to confirm beam visibility and usefulness on Harvest.
+
 
 ## SourceMod extension API compatibility
 
