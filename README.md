@@ -51,6 +51,7 @@ The repository includes:
 - Rust-owned nav graph construction, validation, nearest-area snapping, and bounded deterministic A*;
 - a versioned C ABI path-query function and C++ bridge;
 - Rust-owned per-bot route state and portal-based movement actions;
+- grounded single-jump actions for navmesh transitions marked as jump-required;
 - SourceMod `goto` / `stop` goal commands and a read-only `sm_rustbots_path` diagnostic;
 - Windows and Linux CI for Rust tests, a linked route-following ABI smoke test, and SourceMod extension compilation/linking.
 
@@ -67,6 +68,14 @@ The admin interface now supports `sm_rustbots_goto <bot_client> <x> <y> <z>` and
 For each transition Rust uses the extracted connection portal, with a small offset into the next area so the bot doesn't aim to stop on the shared boundary. If the bot enters an area outside its route, Rust attempts a new route from that area. Movement and yaw are returned as ordinary action records; SourcePawn applies only those flagged fields to `OnPlayerRunCmd`. A destination within the arrival tolerance produces zero movement, and clearing a goal also produces a stop action.
 
 The first locomotion pass uses a fixed 300-unit forward command, immediate yaw alignment, and ordinary walking transitions. It now also detects lack of world-space progress: after 0.85 seconds without moving at least 16 units, Rust excludes the current directed nav transition and runs A* again to find another route. The excluded transition remains avoided for that bot's current goal. If no alternate route exists, the bot stops rather than pushing indefinitely into the obstruction. This is a graph-level recovery heuristic, not a physical hull trace; it can route around a prop only when the static navmesh contains an alternate corridor. Jumping, ladders, crouch traversal, class-specific speed/dodge behavior, collision-aware steering and dynamic blockers are still not included. No buttons, firing, weapon selection, or combat behavior are applied.
+### Stage 4E — first jump traversal action
+
+The C++ extension already extracts the TF2 nav area's `NAV_MESH_JUMP` attribute into the immutable Rust navigation snapshot. Rust now checks whether either side of the next directed transition carries that attribute. When the bot is within 64 world units of the portal and SourcePawn reports it grounded, Rust returns a one-command jump-button pulse. The per-bot route state records the attempted transition so it does not continuously hold or reissue jump while approaching the same portal.
+
+SourcePawn obtains the grounded state through `GetEntityFlags(client) & FL_ONGROUND`, passes it through the extension native, and applies the returned button mask to `OnPlayerRunCmd`. The C ABI layout is unchanged: the existing grounded-player flag, action button fields, and set-buttons action flag are reused.
+
+This is the first single-jump movement pass. It does not yet support Scout double-jumps, ladders, crouch traversal, jump-trajectory planning, or dynamic obstacle detection. Live gameplay verification is still required; an A* route to the Harvest balcony has already been confirmed (area 7 to area 595, 26 areas), but that alone does not prove that its relevant navmesh transitions carry the jump attribute.
+
 ## SourceMod extension API compatibility
 
 The tested SourceMod runtime accepts extension API version 8. Build against AlliedModders' 1.12-dev SDK branch. Newer SDK master declares API version 11 and is rejected by this runtime.
@@ -104,7 +113,7 @@ Compile both plugins from `sourcemod/scripting/` with SourceMod's `spcomp.exe` a
 - `tf2_rustbots_status.sp` — minimal extension/Rust ABI status check.
 - `tf2_rustbots.sp` — fake-client lifecycle, route diagnostics, movement goal commands and the native snapshot/action pipeline.
 
-The `tf2_rustbots.inc` include declares the extension dependency and native interfaces. Place the compiled `.smx` files under `tf/addons/sourcemod/plugins/`.
+The `tf2_rustbots.inc` include declares the extension dependency and native interfaces, including grounded-state input and returned jump-button actions. Place the compiled `.smx` files under `tf/addons/sourcemod/plugins/`.
 
 Compile the plugin after updating the repository so the `sm_rustbots_path`, `sm_rustbots_goto` and `sm_rustbots_stop` commands and updated native declarations are included.
 
@@ -163,9 +172,10 @@ The `path` command is diagnostic only. To move a bot, assign a destination with 
 | SourceMod read-only route diagnostic command | Live-tested: route from area 2 to area 162 over 34 areas |
 | Rust portal-based per-bot route following | Implemented; unit tests cover movement output, route progression and stop behavior |
 | Progress-based stuck detection and alternate-edge rerouting | Implemented; Rust tests verify that a stalled portal is excluded and an alternate route is selected |
-| SourcePawn movement action application and goto/stop commands | Implemented; live TF2 locomotion test pending |
+| SourcePawn movement action application and goto/stop commands | Live-tested: ordinary walking and stuck rerouting |
+| Grounded single-jump traversal for jump-marked navmesh transitions | Implemented in 0.8.0; Rust and ABI smoke tests added; live test pending |
 | Physical obstacle avoidance / trace-based steering | Not implemented; current recovery reroutes over alternate navmesh connections only |
-| Jumping, ladders, class-specific movement and stuck recovery | Not started |
+| Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
 
 ## Related project
