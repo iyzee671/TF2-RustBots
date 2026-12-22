@@ -30,23 +30,20 @@ native bool TF2RustBots_IsBotRegistered(int client);
 native int TF2RustBots_GetBotUpdateCount(int client);
 
 /**
- * Submits one immutable player snapshot to the Rust core.
+ * Collects the native player state and submits one immutable snapshot to Rust.
  *
- * The current Stage 3 core returns neutral actions. This native does not modify
- * the OnPlayerRunCmd command; non-neutral actions are rejected until command
- * application is implemented and tested in a later milestone.
+ * The C++ extension uses the TF2 IPlayerInfo interface for team, health,
+ * origin, alive state and last-command view angles. Velocity is estimated
+ * from successive native origin samples. SourcePawn supplies the TF2-specific
+ * player class plus the current server tick and game time.
+ *
+ * The current Rust core returns neutral actions; this native does not modify
+ * the OnPlayerRunCmd command.
  *
  * @return SpawnAiStatus numeric value (0 means success).
  */
-native int TF2RustBots_ProcessBotCommand(
+native int TF2RustBots_TickBot(
     int client,
-    const float origin[3],
-    const float velocity[3],
-    const float eyeAngles[3],
-    int team,
     int classId,
-    int health,
-    int maxHealth,
-    bool alive,
     int serverTick,
     float gameTime);
