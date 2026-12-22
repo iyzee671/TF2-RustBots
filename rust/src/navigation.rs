@@ -330,6 +330,24 @@ impl NavGraph {
         goal_area_id: u32,
         max_expansions: usize,
     ) -> PathSearchResult {
+        self.find_path_avoiding_edges(
+            start_area_id,
+            goal_area_id,
+            max_expansions,
+            &[],
+        )
+    }
+
+    /// Find a route while excluding specific directed area transitions.
+    /// This is used by local stuck recovery when a navmesh portal is physically
+    /// obstructed even though the static graph marks it as connected.
+    pub(crate) fn find_path_avoiding_edges(
+        &self,
+        start_area_id: u32,
+        goal_area_id: u32,
+        max_expansions: usize,
+        avoided_edges: &[(u32, u32)],
+    ) -> PathSearchResult {
         let Some(&start) = self.area_index.get(&start_area_id) else {
             return PathSearchResult::NotFound;
         };
@@ -392,7 +410,13 @@ impl NavGraph {
 
             for edge in &self.nodes[current.area_index].edges {
                 let next = edge.to;
-                if self.nodes[next].flags & NAV_AREA_BLOCKED != 0 {
+                let transition = (
+                    self.nodes[current.area_index].id,
+                    self.nodes[next].id,
+                );
+                if avoided_edges.contains(&transition)
+                    || self.nodes[next].flags & NAV_AREA_BLOCKED != 0
+                {
                     continue;
                 }
 
@@ -566,6 +590,30 @@ mod tests {
         assert_eq!(
             graph.find_path(10, 40, 32),
             PathSearchResult::Found(vec![10, 20, 40])
+        );
+    }
+
+    #[test]
+    fn astar_can_exclude_a_stalled_transition_and_choose_an_alternative() {
+        let areas = [
+            area(10, 0, 2, 0.0, 0.0, 0),
+            area(20, 2, 0, 100.0, 0.0, 0),
+            area(30, 2, 1, 0.0, 100.0, 0),
+        ];
+        let connections = [
+            connection(10, 20, 100.0),
+            connection(10, 30, 100.0),
+            connection(30, 20, 100.0),
+        ];
+        let graph = NavGraph::from_snapshot(&areas, &connections).expect("valid graph");
+
+        assert_eq!(
+            graph.find_path(10, 20, 32),
+            PathSearchResult::Found(vec![10, 20])
+        );
+        assert_eq!(
+            graph.find_path_avoiding_edges(10, 20, 32, &[(10, 20)]),
+            PathSearchResult::Found(vec![10, 30, 20])
         );
     }
 
