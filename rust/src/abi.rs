@@ -29,6 +29,7 @@ pub const SPAWN_AI_ACTION_SET_VIEW_ANGLES: u32 = 1 << 0;
 pub const SPAWN_AI_ACTION_SET_MOVEMENT: u32 = 1 << 1;
 pub const SPAWN_AI_ACTION_SET_BUTTONS: u32 = 1 << 2;
 pub const SPAWN_AI_NAV_JUMP: u32 = 1 << 2;
+pub const SPAWN_AI_NAV_CONNECTION_JUMP_UP: u32 = 1 << 0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
