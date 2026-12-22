@@ -13,6 +13,7 @@ use std::collections::{BinaryHeap, HashMap, VecDeque};
 
 const NAV_AREA_BLOCKED: u32 = 1 << 0;
 const NAV_AREA_JUMP: u32 = 1 << 2;
+const NAV_AREA_OBSTACLE_TOP: u32 = crate::abi::SPAWN_AI_NAV_OBSTACLE_TOP;
 const NAV_CONNECTION_JUMP_UP: u32 = crate::abi::SPAWN_AI_NAV_CONNECTION_JUMP_UP;
 const COST_EPSILON: f32 = 0.000_01;
 
@@ -349,8 +350,12 @@ impl NavGraph {
             for edge in &self.nodes[current_index].edges {
                 let next_index = edge.to;
                 if visited[next_index]
-                    || self.nodes[next_index].flags & NAV_AREA_BLOCKED != 0
+                    || self.nodes[next_index].flags
+                        & (NAV_AREA_BLOCKED | NAV_AREA_OBSTACLE_TOP) != 0
                 {
+                    // The current locomotion layer cannot perform a reliable
+                    // obstacle climb. Do not select or route through obstacle
+                    // tops during automatic wandering.
                     continue;
                 }
 
@@ -480,9 +485,13 @@ impl NavGraph {
             let edge = from_node.edges.iter()
                 .find(|edge| self.nodes[edge.to].id == to_area_id)?;
             let jump_required = self.transition_requires_jump(from_area_id, to_area_id);
-            let (left, right) = if jump_required {
-                // Keep jump portals as points; using the full overlapping
-                // footprints could funnel a bot through a neighbouring floor.
+            let obstacle_top_transition =
+                (from_node.flags | to_node.flags) & NAV_AREA_OBSTACLE_TOP != 0;
+            let special_transition = jump_required || obstacle_top_transition;
+            let (left, right) = if special_transition {
+                // Keep jump and obstacle-top portals as points; using full
+                // overlapping footprints could funnel through a neighbouring
+                // floor or smooth the route across an obstacle climb point.
                 (edge.portal_center, edge.portal_center)
             } else {
                 self.portal_sides(from_index, edge)?
@@ -498,7 +507,7 @@ impl NavGraph {
             // Do not smooth past a transition which requires a jump. The
             // immediate portal remains the target so the existing jump pulse
             // logic can trigger at its proper distance.
-            if jump_required {
+            if special_transition {
                 break;
             }
 
@@ -645,14 +654,22 @@ impl NavGraph {
         let Some(&to_index) = self.area_index.get(&to_area_id) else {
             return false;
         };
+        let transition_area_flags =
+            self.nodes[from_index].flags | self.nodes[to_index].flags;
+        if transition_area_flags & NAV_AREA_OBSTACLE_TOP != 0 {
+            // OBSTACLE_TOP is a climb point, not a generic jump instruction.
+            // This locomotion layer deliberately routes around it rather than
+            // issuing a speculative jump at the obstacle.
+            return false;
+        }
+
         let edge_requires_jump = self.nodes[from_index]
             .edges
             .iter()
             .find(|edge| self.nodes[edge.to].id == to_area_id)
             .map(|edge| edge.flags & NAV_CONNECTION_JUMP_UP != 0)
             .unwrap_or(false);
-        edge_requires_jump
-            || (self.nodes[from_index].flags | self.nodes[to_index].flags) & NAV_AREA_JUMP != 0
+        edge_requires_jump || transition_area_flags & NAV_AREA_JUMP != 0
     }
 
     /// Find a shortest weighted path using A*. The expansion limit prevents a
@@ -751,6 +768,10 @@ impl NavGraph {
                 );
                 if avoided_edges.contains(&transition)
                     || self.nodes[next].flags & NAV_AREA_BLOCKED != 0
+                    // Obstacle-top areas are valid as the current area or an
+                    // explicitly requested goal, but not as transit nodes.
+                    || (next != goal
+                        && self.nodes[next].flags & NAV_AREA_OBSTACLE_TOP != 0)
                 {
                     continue;
                 }
@@ -1155,6 +1176,72 @@ mod tests {
             graph.find_path_avoiding_edges(10, 20, 32, &[(10, 20)]),
             PathSearchResult::Found(vec![10, 30, 20])
         );
+    }
+
+    #[test]
+    fn astar_routes_around_obstacle_top_areas_when_a_bypass_exists() {
+        let areas = [
+            area(10, 0, 2, 0.0, 0.0, 0),
+            area(20, 2, 1, 100.0, 0.0, NAV_AREA_OBSTACLE_TOP),
+            area(30, 3, 1, 0.0, 100.0, 0),
+            area(40, 4, 0, 200.0, 0.0, 0),
+        ];
+        let connections = [
+            connection(10, 20, 1.0),
+            connection(10, 30, 100.0),
+            connection(20, 40, 1.0),
+            connection(30, 40, 100.0),
+        ];
+        let graph = NavGraph::from_snapshot(&areas, &connections)
+            .expect("valid obstacle bypass graph");
+
+        assert_eq!(
+            graph.find_path(10, 40, 32),
+            PathSearchResult::Found(vec![10, 30, 40])
+        );
+    }
+
+    #[test]
+    fn obstacle_top_areas_are_allowed_only_as_route_endpoints() {
+        let areas = [
+            area(10, 0, 1, 0.0, 0.0, 0),
+            area(20, 1, 1, 100.0, 0.0, NAV_AREA_OBSTACLE_TOP),
+            area(30, 2, 0, 200.0, 0.0, 0),
+        ];
+        let connections = [
+            connection(10, 20, 100.0),
+            connection(20, 30, 100.0),
+        ];
+        let graph = NavGraph::from_snapshot(&areas, &connections)
+            .expect("valid obstacle endpoint graph");
+
+        // A deliberate destination on an obstacle-top area remains addressable.
+        assert_eq!(
+            graph.find_path(10, 20, 16),
+            PathSearchResult::Found(vec![10, 20])
+        );
+        // A bot already standing on the area may leave it normally.
+        assert_eq!(
+            graph.find_path(20, 30, 16),
+            PathSearchResult::Found(vec![20, 30])
+        );
+        // But an ordinary route cannot use the obstacle top as a shortcut.
+        assert_eq!(graph.find_path(10, 30, 16), PathSearchResult::NotFound);
+    }
+
+    #[test]
+    fn obstacle_top_attribute_does_not_trigger_a_speculative_jump() {
+        let areas = [
+            area(10, 0, 1, 0.0, 0.0, 0),
+            area(20, 1, 0, 100.0, 0.0, NAV_AREA_OBSTACLE_TOP),
+        ];
+        let mut obstacle_connection = connection(10, 20, 100.0);
+        obstacle_connection.flags = NAV_CONNECTION_JUMP_UP;
+        let graph = NavGraph::from_snapshot(&areas, &[obstacle_connection])
+            .expect("valid obstacle jump graph");
+
+        assert!(!graph.transition_requires_jump(10, 20));
+        assert!(!graph.transition_requires_jump(20, 10));
     }
 
     #[test]
