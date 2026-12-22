@@ -14,7 +14,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.19.0",
+    version = "0.20.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -28,7 +28,11 @@ int g_NextBotNumber = 1;
 ConVar g_hAutoWander;
 ConVar g_hLocalAvoidance;
 ConVar g_hVisualizePaths;
+ConVar g_hDebugDiagnostics;
 int g_PathBeamSprite = 0;
+float g_DiagnosticNextPrint[MAXPLAYERS + 1];
+float g_DiagnosticPreviousOrigin[MAXPLAYERS + 1][3];
+bool g_DiagnosticHasPreviousOrigin[MAXPLAYERS + 1];
 float g_LocalSteeringLastCheck[MAXPLAYERS + 1];
 float g_LocalSteeringYawOffset[MAXPLAYERS + 1];
 int g_LocalSteeringState[MAXPLAYERS + 1];
@@ -95,6 +99,15 @@ public void OnPluginStart()
         "sm_rustbots_visualize_paths",
         "0",
         "Draw navmesh route previews with colored beams (max 4 bots, 32 edges each).",
+        FCVAR_NOTIFY,
+        true,
+        0.0,
+        true,
+        1.0);
+    g_hDebugDiagnostics = CreateConVar(
+        "sm_rustbots_debug",
+        "0",
+        "Log read-only bot movement diagnostics once per second (commands, velocity, displacement and local steering).",
         FCVAR_NOTIFY,
         true,
         0.0,
@@ -626,9 +639,138 @@ public Action OnPlayerRunCmd(
         g_LastReportedStatus[client] = 0;
     }
 
+    // Diagnostic output is strictly observational: it records Rust's action,
+    // the final SourcePawn command after local steering, and actual engine
+    // velocity/displacement. It never changes the bot's movement.
+    MaybePrintBotDiagnostics(
+        client,
+        status,
+        isGrounded,
+        forwardMove,
+        sideMove,
+        upMove,
+        desiredYaw,
+        actionFlags,
+        buttonMask,
+        buttonValues,
+        buttons,
+        commandMove,
+        commandAngles);
+
     // Rust applies the navmesh plan and jump pulses. The command hook adds
     // only a throttled hull-trace correction for immediate collision safety.
     return Plugin_Continue;
+}
+
+void MaybePrintBotDiagnostics(
+    int client,
+    int status,
+    bool isGrounded,
+    float rustForward,
+    float rustSide,
+    float rustUp,
+    float rustYaw,
+    int actionFlags,
+    int buttonMask,
+    int buttonValues,
+    int appliedButtons,
+    const float commandMove[3],
+    const float commandAngles[3])
+{
+    if (g_hDebugDiagnostics == null || !g_hDebugDiagnostics.BoolValue)
+    {
+        return;
+    }
+
+    float now = GetGameTime();
+    if (now < g_DiagnosticNextPrint[client])
+    {
+        return;
+    }
+    g_DiagnosticNextPrint[client] = now + 1.0;
+
+    float origin[3];
+    float velocity[3];
+    GetClientAbsOrigin(client, origin);
+    GetEntPropVector(client, Prop_Data, "m_vecVelocity", velocity);
+
+    float speed2D = SquareRoot(
+        velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+    float displacement2D = 0.0;
+    if (g_DiagnosticHasPreviousOrigin[client])
+    {
+        float dx = origin[0] - g_DiagnosticPreviousOrigin[client][0];
+        float dy = origin[1] - g_DiagnosticPreviousOrigin[client][1];
+        displacement2D = SquareRoot(dx * dx + dy * dy);
+    }
+
+    for (int axis = 0; axis < 3; axis++)
+    {
+        g_DiagnosticPreviousOrigin[client][axis] = origin[axis];
+    }
+    g_DiagnosticHasPreviousOrigin[client] = true;
+
+    char state[32];
+    if (status != 0)
+    {
+        strcopy(state, sizeof(state), "NATIVE_ERROR");
+    }
+    else if ((actionFlags & TF2RB_ACTION_SET_MOVEMENT) == 0)
+    {
+        strcopy(state, sizeof(state), "AI_NO_MOVE_ACTION");
+    }
+    else if (FloatAbs(commandMove[0]) < 1.0
+        && FloatAbs(commandMove[1]) < 1.0)
+    {
+        strcopy(state, sizeof(state), "ZERO_MOVE_COMMAND");
+    }
+    else if (speed2D < 8.0 && displacement2D < 8.0)
+    {
+        strcopy(state, sizeof(state), "COMMAND_NO_MOTION");
+    }
+    else if (displacement2D < 8.0 && speed2D >= 8.0)
+    {
+        strcopy(state, sizeof(state), "MOVING_NO_PROGRESS");
+    }
+    else
+    {
+        strcopy(state, sizeof(state), "MOVING");
+    }
+
+    float goalX = 0.0;
+    float goalY = 0.0;
+    float goalZ = 0.0;
+    if (g_BotGoalActive[client])
+    {
+        goalX = g_BotGoal[client][0];
+        goalY = g_BotGoal[client][1];
+        goalZ = g_BotGoal[client][2];
+    }
+
+    PrintToServer(
+        "[TF2-RustBots][DIAG] bot=%d state=%s status=%d grounded=%d "
+        "pos=(%.0f %.0f %.0f) vel=(%.1f %.1f %.1f) speed2d=%.1f moved1s=%.1f "
+        "rustMove=(%.1f %.1f %.1f) finalMove=(%.1f %.1f %.1f) "
+        "yaw=(rust %.1f final %.1f) local=(%d %.1f) "
+        "actions=%d jump=(mask %d values %d applied %d) goal=(%.0f %.0f %.0f)",
+        client,
+        state,
+        status,
+        isGrounded ? 1 : 0,
+        origin[0], origin[1], origin[2],
+        velocity[0], velocity[1], velocity[2],
+        speed2D,
+        displacement2D,
+        rustForward, rustSide, rustUp,
+        commandMove[0], commandMove[1], commandMove[2],
+        rustYaw, commandAngles[1],
+        g_LocalSteeringState[client],
+        g_LocalSteeringYawOffset[client],
+        actionFlags,
+        buttonMask,
+        buttonValues,
+        appliedButtons,
+        goalX, goalY, goalZ);
 }
 
 bool IsTrackedBotCurrent(int client)
@@ -1070,6 +1212,8 @@ void ClearBotState(int client)
     g_PendingBot[client] = false;
     g_PendingUserId[client] = 0;
     g_LastReportedStatus[client] = 0;
+    g_DiagnosticNextPrint[client] = 0.0;
+    g_DiagnosticHasPreviousOrigin[client] = false;
     g_WanderGoalActive[client] = false;
     g_WanderManualOverride[client] = false;
     g_BotGoalActive[client] = false;
