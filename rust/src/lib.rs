@@ -258,33 +258,40 @@ impl SpawnAiContext {
             }
         }
 
-        let Some(target) = graph.route_lookahead_target(
+        let target = match graph.route_lookahead_target(
             player.origin,
             current_area_id,
             &state.route,
             state.next_area_index,
             state.goal_position,
-        ) else {
-            // A missing portal means the cached route is inconsistent. Rebuild
-            // once from the currently accepted area before failing the goal.
-            if !rebuild_bot_route(graph, state, current_area_id) {
-                state.failed = true;
-                return action;
+        ) {
+            Some(target) => target,
+            None => {
+                // A missing portal means the cached route is inconsistent.
+                // Rebuild once from the currently accepted area before failing.
+                if !rebuild_bot_route(graph, state, current_area_id) {
+                    state.failed = true;
+                    return action;
+                }
+                match graph.route_lookahead_target(
+                    player.origin,
+                    current_area_id,
+                    &state.route,
+                    state.next_area_index,
+                    state.goal_position,
+                ) {
+                    Some(replanned_target) => {
+                        // The route changed; allow the new corridor target to
+                        // establish its own progress baseline on this tick.
+                        state.progress_transition = None;
+                        replanned_target
+                    }
+                    None => {
+                        state.failed = true;
+                        return action;
+                    }
+                }
             }
-            let Some(replanned_target) = graph.route_lookahead_target(
-                player.origin,
-                current_area_id,
-                &state.route,
-                state.next_area_index,
-                state.goal_position,
-            ) else {
-                state.failed = true;
-                return action;
-            };
-            // The route changed; allow the new corridor target to establish
-            // its own progress baseline on this command tick.
-            state.progress_transition = None;
-            replanned_target
         };
 
         let dx = target.x - player.origin.x;
