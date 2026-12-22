@@ -418,6 +418,7 @@ cell_t Native_TickBot(
     cell_t *buttonMaskCell = nullptr;
     cell_t *buttonValuesCell = nullptr;
     cell_t *actionFlagsCell = nullptr;
+    cell_t *debugReasonCell = nullptr;
 
     if (context == nullptr
         || context->LocalToPhysAddr(params[6], &forwardMoveCell) != SP_ERROR_NONE
@@ -426,7 +427,8 @@ cell_t Native_TickBot(
         || context->LocalToPhysAddr(params[9], &yawCell) != SP_ERROR_NONE
         || context->LocalToPhysAddr(params[10], &buttonMaskCell) != SP_ERROR_NONE
         || context->LocalToPhysAddr(params[11], &buttonValuesCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[12], &actionFlagsCell) != SP_ERROR_NONE) {
+        || context->LocalToPhysAddr(params[12], &actionFlagsCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[13], &debugReasonCell) != SP_ERROR_NONE) {
         return SPAWN_AI_STATUS_INVALID_ARGUMENT;
     }
 
@@ -437,6 +439,7 @@ cell_t Native_TickBot(
     *buttonMaskCell = 0;
     *buttonValuesCell = 0;
     *actionFlagsCell = 0;
+    *debugReasonCell = 0;
 
     SpawnAiAction action{};
     const SpawnAiStatus status = g_TF2RustBots.ProcessBotCommand(
@@ -457,6 +460,7 @@ cell_t Native_TickBot(
             *buttonValuesCell = static_cast<cell_t>(action.buttons);
         }
         *actionFlagsCell = static_cast<cell_t>(action.flags);
+        *debugReasonCell = static_cast<cell_t>(action.navigation_debug_reason);
     }
     return static_cast<cell_t>(status);
 }
