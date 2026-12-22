@@ -286,7 +286,6 @@ impl SpawnAiContext {
                     // If the bot is airborne, defer the attempt until a later
                     // grounded check. Resetting the timer avoids command-rate
                     // retries while still allowing an immediate jump on landing.
-                    state.last_progress_position = player.origin;
                     state.last_progress_time = game_time_seconds;
                     if player.flags & SPAWN_AI_PLAYER_GROUNDED != 0 {
                         action.flags |= SPAWN_AI_ACTION_SET_BUTTONS;
