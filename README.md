@@ -148,6 +148,39 @@ This is a route preview reconstructed by the same read-only path-query native us
 
 Version 0.22.0 projects the final steering point into the resolved destination nav area's footprint. A* already snapped the requested world position to a nearby goal area, but the route follower previously kept steering toward the original coordinates. When a requested point was outside that area, a bot could finish the navmesh route and then walk directly into a wall or an inaccessible building edge. The final point is now clamped to the area rectangle with 24 units of player-hull clearance; an in-area coordinate is preserved, and an incompatible height is resolved to the area's surface height. Rust regression tests cover both out-of-area projection and preservation of valid in-area goals. This addresses unreachable final approach points; obstructions at intermediate doorways and corners still require live validation and may need a separate local-recovery improvement.
 
+## Navigation V2 — experimental rewrite branch
+
+The `navigation-v2` branch is the start of a parallel rewrite of route
+execution, using the previous SPawn implementation as the behavioural
+reference. The current main-branch navigator remains the active runtime
+implementation until V2 passes live TF2 movement tests.
+
+The first V2 slice adds:
+
+- An explicit directional portal sequence derived from an A* area route.
+- Portal approach points projected onto the closest point of the safe opening,
+  rather than always aiming at the portal midpoint.
+- The 42-unit total portal-edge inset used by SPawn to preserve player-hull
+  clearance through narrow doorways.
+- Route progress based on crossing the portal plane through its usable
+  aperture, instead of relying on nearest-area snapping as the primary route
+  cursor.
+- A destination-area confirmation fallback for portals with no usable XY
+  direction.
+- Rust tests for portal approach, crossing, outside-aperture movement,
+  overlapping floors, vertical portals and corridor validation.
+
+This is deliberately not wired into live bot movement yet. It does not change
+the C ABI, SourceMod command path, C++ engine bridge, or current route follower.
+The next steps are to add V2's progress tracking and non-permanent recovery,
+then connect it behind a testable runtime switch. Collision-aware movement,
+objective behaviour and combat remain separate follow-up ports from SPawn.
+
+The branch also fixes the existing `sm_rustbots_path` edge diagnostic's float
+format string: SourcePawn's formatter does not accept the previous `%+`
+combination, which shifted the remaining format arguments and produced bogus
+flags values.
+
 ## SourceMod extension API compatibility
 
 The tested SourceMod runtime accepts extension API version 8. Build against AlliedModders' 1.12-dev SDK branch. Newer SDK master declares API version 11 and is rejected by this runtime.
@@ -260,6 +293,7 @@ The `path` command is diagnostic only. To move a bot manually, assign a destinat
 | Live route visualization | 0.19.0 adds `sm_rustbots_visualize_paths` with green walk, orange jump and blue drop beams; SourcePawn compile passes with 1.13.0.7344; live TF2 verification pending |
 | Live movement diagnostics | 0.20.0 compares Rust commands with engine velocity/displacement; 0.21.0 adds explicit Rust zero-command reason codes; Windows/Linux CI validation pending |
 | Final destination projection into resolved nav-area footprint | Implemented in 0.22.0; Rust regression tests added; Windows/Linux CI and live Harvest validation pending |
+| Navigation V2 portal corridor and explicit crossing cursor | Experimental on `navigation-v2`; Rust tests added; not connected to runtime movement; CI and live validation pending |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
 
