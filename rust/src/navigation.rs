@@ -531,6 +531,26 @@ impl NavGraph {
             // immediate portal remains the target so the existing jump pulse
             // logic can trigger at its proper distance.
             if special_transition {
+                if drop_down_transition {
+                    // A drop path must carry the bot beyond the ledge. A target
+                    // exactly on the shared boundary can make the controller
+                    // stop on the high surface forever. Aim a short distance
+                    // into the lower area while preserving its landing height;
+                    // ordinary forward movement then walks the bot off the lip.
+                    let dx = to_node.center.x - edge.portal_center.x;
+                    let dy = to_node.center.y - edge.portal_center.y;
+                    let horizontal_length = (dx * dx + dy * dy).sqrt();
+                    if horizontal_length > 1.0 {
+                        let push = 64.0f32.min(horizontal_length * 0.5);
+                        let scale = push / horizontal_length;
+                        return Some(crate::abi::SpawnAiVec3 {
+                            x: edge.portal_center.x + dx * scale,
+                            y: edge.portal_center.y + dy * scale,
+                            z: to_node.center.z,
+                        });
+                    }
+                }
+
                 // Preserve exact portal alignment for jump, obstacle-top and
                 // PRECISE transitions instead of letting the funnel aim past it.
                 return Some(crate::abi::SpawnAiVec3 {
@@ -1462,9 +1482,9 @@ mod tests {
             1,
             SpawnAiVec3 { x: 200.0, y: 100.0, z: 0.0 },
         ).expect("drop-down portal target");
-        assert!((target.x - 50.0).abs() < 0.001);
+        assert!(target.x > 50.0 && target.x < 100.0);
         assert!(target.y.abs() < 0.001);
-        assert!((target.z - 128.0).abs() < 0.001);
+        assert!(target.z.abs() < 0.001);
     }
 
     #[test]
