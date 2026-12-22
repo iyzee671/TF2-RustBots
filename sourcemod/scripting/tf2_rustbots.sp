@@ -14,7 +14,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.20.0",
+    version = "0.21.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -566,6 +566,7 @@ public Action OnPlayerRunCmd(
     int buttonMask = 0;
     int buttonValues = 0;
     int actionFlags = 0;
+    int debugReason = TF2RB_DEBUG_NONE;
 
     int status = TF2RustBots_TickBot(
         client,
@@ -579,7 +580,8 @@ public Action OnPlayerRunCmd(
         desiredYaw,
         buttonMask,
         buttonValues,
-        actionFlags);
+        actionFlags,
+        debugReason);
 
     if (status == 0)
     {
@@ -654,12 +656,35 @@ public Action OnPlayerRunCmd(
         buttonMask,
         buttonValues,
         buttons,
+        debugReason,
         commandMove,
         commandAngles);
 
     // Rust applies the navmesh plan and jump pulses. The command hook adds
     // only a throttled hull-trace correction for immediate collision safety.
     return Plugin_Continue;
+}
+
+void GetDiagnosticReasonName(int reason, char[] buffer, int maxLength)
+{
+    switch (reason)
+    {
+        case TF2RB_DEBUG_MOVING: strcopy(buffer, maxLength, "MOVING");
+        case TF2RB_DEBUG_FAILED_LATCHED: strcopy(buffer, maxLength, "FAILED_LATCHED");
+        case TF2RB_DEBUG_GOAL_AREA_NOT_FOUND: strcopy(buffer, maxLength, "GOAL_AREA_NOT_FOUND");
+        case TF2RB_DEBUG_CURRENT_AREA_NOT_FOUND: strcopy(buffer, maxLength, "CURRENT_AREA_NOT_FOUND");
+        case TF2RB_DEBUG_INITIAL_ROUTE_FAILED: strcopy(buffer, maxLength, "INITIAL_ROUTE_FAILED");
+        case TF2RB_DEBUG_REBUILD_ROUTE_FAILED: strcopy(buffer, maxLength, "REBUILD_ROUTE_FAILED");
+        case TF2RB_DEBUG_STEERING_TARGET_REBUILD_FAILED: strcopy(buffer, maxLength, "TARGET_REBUILD_FAILED");
+        case TF2RB_DEBUG_STEERING_TARGET_MISSING: strcopy(buffer, maxLength, "TARGET_MISSING");
+        case TF2RB_DEBUG_GOAL_REACHED: strcopy(buffer, maxLength, "GOAL_REACHED");
+        case TF2RB_DEBUG_REACHED_HOLD: strcopy(buffer, maxLength, "REACHED_HOLD");
+        case TF2RB_DEBUG_TARGET_AT_POSITION: strcopy(buffer, maxLength, "TARGET_AT_POSITION");
+        case TF2RB_DEBUG_STUCK_JUMP: strcopy(buffer, maxLength, "STUCK_JUMP");
+        case TF2RB_DEBUG_STUCK_REPLANNED: strcopy(buffer, maxLength, "STUCK_REPLANNED");
+        case TF2RB_DEBUG_NO_ALTERNATE_ROUTE: strcopy(buffer, maxLength, "NO_ALTERNATE_ROUTE");
+        default: strcopy(buffer, maxLength, "NONE");
+    }
 }
 
 void MaybePrintBotDiagnostics(
@@ -674,6 +699,7 @@ void MaybePrintBotDiagnostics(
     int buttonMask,
     int buttonValues,
     int appliedButtons,
+    int debugReason,
     const float commandMove[3],
     const float commandAngles[3])
 {
@@ -712,6 +738,9 @@ void MaybePrintBotDiagnostics(
     g_DiagnosticHasPreviousOrigin[client] = true;
 
     char state[32];
+    char reasonName[40];
+    GetDiagnosticReasonName(debugReason, reasonName, sizeof(reasonName));
+
     if (!hasPreviousOrigin)
     {
         strcopy(state, sizeof(state), "BASELINE");
@@ -753,9 +782,11 @@ void MaybePrintBotDiagnostics(
     }
 
     PrintToServer(
-        "[TF2-RustBots][DIAG] bot=%d state=%s status=%d grounded=%d pos=(%.0f %.0f %.0f) vel=(%.1f %.1f %.1f) speed2d=%.1f moved1s=%.1f rustMove=(%.1f %.1f %.1f) finalMove=(%.1f %.1f %.1f) yaw=(rust %.1f final %.1f) local=(%d %.1f) actions=%d jump=(mask %d values %d applied %d) goal=(%.0f %.0f %.0f)",
+        "[TF2-RustBots][DIAG] bot=%d state=%s reason=%s(%d) status=%d grounded=%d pos=(%.0f %.0f %.0f) vel=(%.1f %.1f %.1f) speed2d=%.1f moved1s=%.1f rustMove=(%.1f %.1f %.1f) finalMove=(%.1f %.1f %.1f) yaw=(rust %.1f final %.1f) local=(%d %.1f) actions=%d jump=(mask %d values %d applied %d) goal=(%.0f %.0f %.0f)",
         client,
         state,
+        reasonName,
+        debugReason,
         status,
         isGrounded ? 1 : 0,
         origin[0], origin[1], origin[2],
