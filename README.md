@@ -126,7 +126,7 @@ The policy is directional: the high-to-low edge remains available for a fall, wh
 
 Version 0.18.0 fixes two inaccuracies in the first directed-edge pass. The maximum single-jump height is now 72 units, matching `CTFBotLocomotion::GetMaxJumpHeight()`; the old 41.8-unit value was incorrect. Portal elevation is now measured by reproducing the TF2 SDK's `CNavArea::ComputePortal` XY selection and source-edge clamping, then sampling the source and destination area elevations at their separate portal points. This preserves the engine's behavior even when connected nav rectangles have slightly mismatched extents and avoids the old fallback to area-centre Z values.
 
-The existing `sm_rustbots_path` diagnostic now prints each selected directed edge's measured `deltaZ`, flags and traversal class (`WALK`, `JUMP_UP`, `DROP_DOWN`, `UNREACHABLE_UP` or `UNREACHABLE_DROP`). This is diagnostic only; it does not change bot movement. It lets live testing establish whether a bot is being given an incorrect uphill edge or whether the graph route is correct but the movement controller fails to execute it. The C ABI snapshot layout and ABI version remain unchanged. Windows/Linux CI must pass before testing, and live Harvest validation is still required.
+The existing `sm_rustbots_path` diagnostic now prints each selected directed edge's measured `deltaZ`, flags and traversal class (`WALK`, `JUMP_UP`, `DROP_DOWN`, `UNREACHABLE_UP` or `UNREACHABLE_DROP`). This is diagnostic only; it does not change bot movement. It lets live testing establish whether a bot is being given an incorrect uphill edge or whether the graph route is correct but the movement controller fails to execute it. The C ABI snapshot layout and ABI version remain unchanged. Windows and Linux CI passed Rust tests, release builds, the C++ extension build, and the linked ABI smoke test. Local SourcePawn compilation and live Harvest validation are still required.
 
 ## SourceMod extension API compatibility
 
@@ -236,7 +236,7 @@ The `path` command is diagnostic only. To move a bot manually, assign a destinat
 | TF2 OBSTACLE / obstacle-top area handling | Implemented in 0.14.0; Rust regression tests added; Windows and Linux CI passed; live Harvest validation pending |
 | TF2 NO_JUMP / STAIRS / AVOID / PRECISE area semantics | Extracted in 0.15.0; Rust route-cost and traversal tests pass on Windows and Linux CI; live map verification pending |
 | Physical obstacle avoidance / trace-based steering | 0.16.0 filters team-gated spawn barriers and touch-openable doors, and never cancels forward movement when no local detour is found; SourcePawn compile and live validation pending |
-| Direction-aware drop-down / jump-up traversal | 0.18.0 uses TF2's 72-unit maximum jump height and reproduces ComputePortal geometry; per-edge deltaZ diagnostics added; CI and live Harvest verification pending |
+| Direction-aware drop-down / jump-up traversal | 0.18.0 uses TF2's 72-unit maximum jump height and reproduces ComputePortal geometry; per-edge deltaZ diagnostics added; Windows/Linux CI passed; SourcePawn compile and live Harvest verification pending |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
 
