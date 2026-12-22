@@ -14,31 +14,44 @@ This repository is intentionally separate from the original SourcePawn-only impl
                            │ SourceMod native API
     ┌──────────────────────▼───────────────────────┐
     │ C++ SourceMod extension                      │
-    │ client validation · native player snapshots  │
-    │ registration · Rust context · action checks   │
+    │ client validation · player snapshots         │
+    │ TF2 navmesh extraction · immutable map cache │
+    │ registration · action checks                 │
     └──────────────────────┬───────────────────────┘
                            │ stable C ABI
     ┌──────────────────────▼───────────────────────┐
     │ Rust AI core                                 │
-    │ navigation · decisions · combat · memory     │
-    │ class behavior · squads · objective logic    │
+    │ owned nav graph · bounded A* · decisions    │
+    │ combat · memory · class and objective logic  │
     └──────────────────────────────────────────────┘
 
-Stage 4A moves common player-state extraction into the C++ extension through TF2's HL2SDK `IPlayerInfo` interface. SourcePawn remains responsible for bot lifecycle/admin commands and acts as the per-command trigger; it supplies only the TF2-specific class ID and tick/time context. Velocity is estimated from successive native origin samples because `IPlayerInfo` does not expose physical velocity. All engine reads and Rust calls remain synchronous on the game thread.
+### Stage 4A — Native player-state extraction
+
+Common player-state extraction runs in the C++ extension through TF2's HL2SDK `IPlayerInfo` interface. SourcePawn remains responsible for bot lifecycle/admin commands and acts as the per-command trigger; it supplies only the TF2-specific class ID and tick/time context. Velocity is estimated from successive native origin samples because `IPlayerInfo` does not expose physical velocity. Engine reads and Rust calls remain synchronous on the game thread.
+
+### Stage 4B — Static navmesh graph
+
+The extension reads TF2's loaded `TheNavAreas` vector and copies each area's ID, centre, dimensions, crouch/jump attributes, and directed walking adjacency into plain C ABI records. The Windows x64 lookup uses a validated RIP-relative signature; Linux resolves the exported `TheNavAreas` symbol. If the signature or symbol cannot be resolved, navmesh extraction is disabled safely and the extension still loads.
+
+Rust validates the copied records, creates a graph containing only Rust-owned data, and caches it by map generation. The graph builder rejects duplicate/zero IDs, invalid geometry, out-of-range or overlapping connection spans, unknown neighbours, and invalid costs. A deterministic weighted A* search is implemented with an expansion limit. Its heuristic is the Euclidean distance between area centres; the first native edge cost is the same centre-to-centre distance.
+
+This is deliberately a **static geometry/connectivity snapshot**. Dynamic blockers, door state, team-specific restrictions, spawn/setup-gate semantics, ladder traversal actions, resumable searches, and movement execution are not included yet. No engine call is made from the A* search, and no engine-owned pointer crosses the ABI.
 
 ## Current milestone
 
 The repository includes:
 
-- a shared, versioned C ABI;
+- a shared, versioned C ABI with bounded nav-area and nav-connection records;
 - a Rust static library with context lifecycle and a validated frame update;
-- a C++ bridge and a real SourceMod extension linked with Rust;
-- SourcePawn readiness and ABI-version natives;
-- a SourcePawn fake-client lifecycle/admin plugin with a thin command trigger;
+- a C++ bridge and SourceMod extension linked with Rust;
+- SourcePawn readiness, ABI-version, lifecycle, and status natives;
+- fake-client lifecycle/admin commands with a thin command trigger;
 - native TF2 player-state extraction through `IPlayerInfo`;
-- Windows and Linux CI for the Rust core, ABI smoke test and SourceMod extension.
+- C++ loaded-navmesh lookup and immutable per-map POD snapshot caching;
+- Rust-owned nav graph construction, validation, and bounded deterministic A*;
+- Windows and Linux CI for Rust tests, the C++/Rust ABI smoke test, and SourceMod extension compilation/linking.
 
-The Rust update remains deliberately neutral. It validates snapshots and returns one action per managed bot with flags == 0. The current command pipeline does not move, aim, fire or otherwise alter the bot's user command.
+The AI update still returns neutral actions with `flags == 0`. The current command pipeline does not move, aim, fire, or otherwise alter the bot's user command. Navmesh runtime resolution and graph acceptance in a live TF2 server are the remaining checks for Stage 4B.
 
 ## SourceMod extension API compatibility
 
@@ -66,34 +79,37 @@ On Windows with a Visual Studio generator:
     cmake -S native -B build -A x64 -DCMAKE_BUILD_TYPE=Release "-DSOURCEMOD_SDK=$PWD\deps\sourcemod" "-DHL2SDK_TF2=$PWD\deps\hl2sdk-tf2"
     cmake --build build --config Release --clean-first
 
-The extension is emitted as tf2_rustbots.ext.dll on Windows. For a 64-bit
-SourceMod installation, install it under
-tf/addons/sourcemod/extensions/x64/.
+The extension is emitted as `tf2_rustbots.ext.dll` on Windows. For a 64-bit SourceMod installation, install it under `tf/addons/sourcemod/extensions/x64/`.
+
+Copy `sourcemod/gamedata/tf2_rustbots.txt` to `tf/addons/sourcemod/gamedata/tf2_rustbots.txt`. This gamedata file provides the platform-specific `TheNavAreas` lookup used by the extension. The extension logs whether lookup was resolved and, once nav data is available, how many areas and walking connections were copied.
 
 ## SourcePawn plugins
 
-Compile both plugins from sourcemod/scripting/ with SourceMod's
-spcomp.exe and the local sourcemod/scripting/include directory:
+Compile both plugins from `sourcemod/scripting/` with SourceMod's `spcomp.exe` and the local `sourcemod/scripting/include` directory:
 
-- tf2_rustbots_status.sp — minimal extension/Rust ABI status check.
-- tf2_rustbots.sp — Stage 4A fake-client lifecycle and native snapshot pipeline.
+- `tf2_rustbots_status.sp` — minimal extension/Rust ABI status check.
+- `tf2_rustbots.sp` — fake-client lifecycle and native snapshot pipeline.
 
-The tf2_rustbots.inc include declares the extension dependency and native
-interfaces. Place the compiled .smx files under
-tf/addons/sourcemod/plugins/.
+The `tf2_rustbots.inc` include declares the extension dependency and native interfaces. Place the compiled `.smx` files under `tf/addons/sourcemod/plugins/`.
 
-## Stage 4A test commands
+No SourcePawn changes are required for Stage 4B; the extension supplies the navmesh snapshot on the existing bot tick.
+
+## Test commands
 
     sm_rustbots_add
     sm_rustbots_status
     sm_rustbots_remove
 
-The first command creates one RED Scout fake client. While it is in-game, the
-C++ extension reads its native player state through `IPlayerInfo` and forwards
-an immutable snapshot to Rust. The status command shows the client registration
-and successful Rust update count. The remove command kicks only bots created
-by this plugin. Plugin unload and map end also clean up project-owned bots.
-The Rust core still returns neutral actions; no movement or aiming is applied.
+The first command creates one RED Scout fake client. While it is in-game, the C++ extension reads its native player state through `IPlayerInfo` and forwards an immutable snapshot to Rust. The first successful bot tick after nav data is available also triggers the one-time-per-map navmesh copy and Rust graph build.
+
+For Stage 4B, check the regular SourceMod log for:
+
+- `Resolved TF2 TheNavAreas vector`
+- `Copied TF2 navmesh for map generation ...: ... areas, ... walking connections.`
+
+The latter confirms C++ extraction completed. Successful, increasing `Rust updates` in `sm_rustbots_status` confirm the Rust frame pipeline continues to accept the world snapshot. Runtime gamedata resolution and graph acceptance still need live-server verification.
+
+The remove command kicks only bots created by this plugin. Plugin unload and map end also clean up project-owned bots. The Rust core still returns neutral actions; no movement or aiming is applied.
 
 ## Migration principles
 
@@ -117,7 +133,9 @@ The Rust core still returns neutral actions; no movement or aiming is applied.
 | SourceMod extension bootstrap | Runtime verified in TF2 listen server |
 | Fake-client lifecycle and neutral command pipeline | Live-tested: create, register, update and remove |
 | Native player-state extraction through TF2 IPlayerInfo | Live-tested in TF2 listen server: native snapshots reach Rust and successful update counts increase |
-| Native navmesh extraction and Rust pathfinding | Not started |
+| Rust nav graph validation and bounded A* | Implemented; unit tests pass on Windows and Linux |
+| Native TF2 navmesh extraction and extension build | Windows and Linux CI compile/link pass; listen-server gamedata resolution pending |
+| Live navmesh graph acceptance in Rust | Pending |
 | Actual movement and combat actions | Not started |
 
 ## Related project
@@ -125,4 +143,4 @@ The Rust core still returns neutral actions; no movement or aiming is applied.
 - Legacy SourcePawn implementation: https://github.com/iyzee671/spawn-bots
 - SourceMod extension development: https://wiki.alliedmods.net/Writing_extensions
 - SourceMod SDK: https://github.com/alliedmodders/sourcemod
-- SourceMod NavMesh dependency used by the legacy project: https://github.com/Zolfyyy/sourcepawn-navmesh
+- TF2 HL2SDK: https://github.com/alliedmodders/hl2sdk
