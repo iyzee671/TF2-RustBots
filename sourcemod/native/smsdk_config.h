@@ -3,7 +3,7 @@
 
 #define SMEXT_CONF_NAME "TF2-RustBots"
 #define SMEXT_CONF_DESCRIPTION "Native C++/Rust player-bot framework for TF2"
-#define SMEXT_CONF_VERSION "0.18.0"
+#define SMEXT_CONF_VERSION "0.19.0"
 #define SMEXT_CONF_AUTHOR "iyzee671"
 #define SMEXT_CONF_URL "https://github.com/iyzee671/TF2-RustBots"
 #define SMEXT_CONF_LOGTAG "TF2-RustBots"
