@@ -626,6 +626,7 @@ impl NavGraph {
     /// 42-unit portal-edge inset to keep the player hull clear of jambs; the
     /// original geometry helper already applies 28 units, so V2 trims a
     /// further 14 units from each end.
+    #[allow(dead_code)] // Used when the V2 follower is connected to runtime movement.
     pub(crate) fn build_route_corridor(
         &self,
         route: &[u32],
