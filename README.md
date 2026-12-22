@@ -217,6 +217,29 @@ format string: SourcePawn's formatter does not accept the previous `%+`
 combination, which shifted the remaining format arguments and produced bogus
 flags values.
 
+### Stage 4R — per-bot route variation and smoothed locomotion
+
+Navigation V2 now derives a stable route-side preference and safe portal-lane
+preference from each managed bot's SourceMod userid. A* adds a 1.5% cost
+penalty only to areas clearly on the opposite side of the start-to-goal axis.
+This is a soft preference, not a hard restriction: unavailable or materially
+better routes remain available. Within a portal, lane preference is blended
+only when the already-inset safe opening is sufficiently wide; narrow
+doorways retain the centred target.
+
+The V2 runtime interpolates steering targets, rate-limits yaw changes to
+540 degrees per second, and eases movement-speed changes through turns. The
+existing SourcePawn local hull avoidance remains the final short-range
+collision correction, but its yaw offsets are also rate-limited instead of
+snapping between trace samples. Portal crossing, jump actions, progress
+measurement and temporary blocked-edge recovery remain unchanged.
+
+Rust tests cover left/right selection in equivalent corridors, wide-versus-
+narrow portal lane selection, time-based target interpolation, yaw wrap-around
+and gradual runtime turning. The SourcePawn controller is compiled with the
+plugin. Automated checks do not replace live TF2 verification of route quality,
+smoothness and how visible the per-bot differences are on real maps.
+
 ### Stage 4P — basic control-point seeking
 
 Version 0.24.0 adds the opt-in SourceMod ConVar `sm_rustbots_capture_point`
@@ -360,7 +383,7 @@ The `path` command is diagnostic only. `sm_rustbots_navigation_v2` defaults to `
 | Final destination projection into resolved nav-area footprint | Implemented in 0.22.0; Rust regression tests added; Windows/Linux CI and live Harvest validation pending |
 | Navigation V2 portal corridor and retryable recovery | Default follower on `navigation-v2` (`sm_rustbots_navigation_v2 1`); 74 Rust tests pass on Windows/Linux, native extension and ABI smoke build pass; live-tested on Harvest for balcony traversal, alternate routing through a doorway, recovery around a terrace handle and seven-bot movement to a shared destination; repeatability/crowding validation continues |
 | Basic control-point seeking | Implemented as opt-in `sm_rustbots_capture_point` in SourcePawn; Windows CI SourcePawn compile passed in run #287; live KOTH/Harvest objective test pending |
-| Multi-bot locomotion variation and steering smoothing | Planned: stable per-bot portal-lane offsets, smooth heading/lateral transitions and curvature-aware acceleration; preserve portal-crossing geometry and collision-recovery priority |
+| Multi-bot locomotion variation and steering smoothing | Implemented in Stage 4R: soft per-bot A* side preference, safe portal-lane offsets, smoothed steering targets, rate-limited yaw and eased turn speed; automated tests added, live verification pending |
 | Objective frontier selection | Planned: select currently capturable points first, then approach only the next locked point whose team prerequisites are already satisfied; do not skip earlier objectives |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
