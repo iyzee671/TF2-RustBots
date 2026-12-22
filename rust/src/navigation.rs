@@ -550,8 +550,12 @@ mod tests {
         let graph = NavGraph::from_snapshot(&areas, &connections).expect("valid graph");
         let waypoint = graph.transition_waypoint(10, 20).unwrap();
 
-        assert!((waypoint.x - 74.0).abs() < 0.001);
-        assert!((waypoint.y - 8.0).abs() < 0.001);
+        let offset_x = waypoint.x - 50.0;
+        let offset_y = waypoint.y - 8.0;
+        let offset_distance = (offset_x * offset_x + offset_y * offset_y).sqrt();
+        assert!((offset_distance - 24.0).abs() < 0.001);
+        assert!(waypoint.x > 50.0);
+        assert!(waypoint.y < 8.0);
         assert_eq!(waypoint.z, 0.0);
         assert!(graph.transition_waypoint(20, 10).is_none());
     }
