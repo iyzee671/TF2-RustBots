@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define SPAWN_AI_ABI_VERSION 1u
+#define SPAWN_AI_ABI_VERSION 2u
 #define SPAWN_AI_MAX_BOTS_PER_TICK 64u
 #define SPAWN_AI_MAX_PLAYERS 128u
 #define SPAWN_AI_MAX_NAV_AREAS 65536u
@@ -27,7 +27,11 @@ typedef enum SpawnAiStatus {
     SPAWN_AI_STATUS_ABI_MISMATCH = 2,
     SPAWN_AI_STATUS_BUFFER_TOO_SMALL = 3,
     SPAWN_AI_STATUS_INVALID_DATA = 4,
-    SPAWN_AI_STATUS_INTERNAL_ERROR = 5
+    SPAWN_AI_STATUS_INTERNAL_ERROR = 5,
+    SPAWN_AI_STATUS_NO_NAVIGATION = 6,
+    SPAWN_AI_STATUS_POSITION_NOT_ON_NAV = 7,
+    SPAWN_AI_STATUS_NO_PATH = 8,
+    SPAWN_AI_STATUS_EXPANSION_LIMIT = 9
 } SpawnAiStatus;
 
 typedef struct SpawnAiVec3 {
@@ -180,6 +184,24 @@ SpawnAiStatus spawn_ai_update(
     SpawnAiContext *context,
     const SpawnAiFrameInput *input,
     SpawnAiFrameOutput *output);
+
+/*
+ * Query the cached Rust-owned navigation graph. Start and goal are world
+ * positions; the graph snaps each to its nearest area within max_snap_distance.
+ * The ordered route is copied into caller-owned path_area_ids.
+ */
+SpawnAiStatus spawn_ai_find_path(
+    SpawnAiContext *context,
+    uint32_t map_generation,
+    SpawnAiVec3 start_position,
+    SpawnAiVec3 goal_position,
+    float max_snap_distance,
+    uint32_t max_expansions,
+    uint32_t *path_area_ids,
+    uint32_t path_capacity,
+    uint32_t *path_count,
+    uint32_t *start_area_id,
+    uint32_t *goal_area_id);
 
 #ifdef __cplusplus
 } /* extern "C" */
