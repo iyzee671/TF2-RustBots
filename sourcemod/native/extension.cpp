@@ -173,14 +173,62 @@ cell_t Native_FindPathFromBot(
     }
 }
 
-cell_t Native_TickBot(
+cell_t Native_SetBotGoal(
     SourcePawn::IPluginContext *,
     const cell_t *params) {
+    const SpawnAiVec3 goal{
+        sp_ctof(params[2]),
+        sp_ctof(params[3]),
+        sp_ctof(params[4])
+    };
+    return g_TF2RustBots.SetBotGoal(params[1], goal) ? 1 : 0;
+}
+
+cell_t Native_ClearBotGoal(
+    SourcePawn::IPluginContext *,
+    const cell_t *params) {
+    return g_TF2RustBots.ClearBotGoal(params[1]) ? 1 : 0;
+}
+
+cell_t Native_TickBot(
+    SourcePawn::IPluginContext *context,
+    const cell_t *params) {
+    cell_t *forwardMoveCell = nullptr;
+    cell_t *sideMoveCell = nullptr;
+    cell_t *upMoveCell = nullptr;
+    cell_t *yawCell = nullptr;
+    cell_t *actionFlagsCell = nullptr;
+
+    if (context == nullptr
+        || context->LocalToPhysAddr(params[5], &forwardMoveCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[6], &sideMoveCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[7], &upMoveCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[8], &yawCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[9], &actionFlagsCell) != SP_ERROR_NONE) {
+        return SPAWN_AI_STATUS_INVALID_ARGUMENT;
+    }
+
+    *forwardMoveCell = sp_ftoc(0.0f);
+    *sideMoveCell = sp_ftoc(0.0f);
+    *upMoveCell = sp_ftoc(0.0f);
+    *yawCell = sp_ftoc(0.0f);
+    *actionFlagsCell = 0;
+
+    SpawnAiAction action{};
     const SpawnAiStatus status = g_TF2RustBots.ProcessBotCommand(
         params[1],
         params[2],
         static_cast<uint64_t>(static_cast<uint32_t>(params[3])),
-        static_cast<double>(sp_ctof(params[4])));
+        static_cast<double>(sp_ctof(params[4])),
+        &action);
+
+    if (status == SPAWN_AI_STATUS_OK) {
+        *forwardMoveCell = sp_ftoc(action.forward_move);
+        *sideMoveCell = sp_ftoc(action.side_move);
+        *upMoveCell = sp_ftoc(action.up_move);
+        *yawCell = sp_ftoc(action.view_angles.y);
+        *actionFlagsCell = static_cast<cell_t>(action.flags);
+    }
     return static_cast<cell_t>(status);
 }
 
@@ -191,6 +239,8 @@ const sp_nativeinfo_t g_Natives[] = {
     {"TF2RustBots_UnregisterBot", Native_UnregisterBot},
     {"TF2RustBots_IsBotRegistered", Native_IsBotRegistered},
     {"TF2RustBots_GetBotUpdateCount", Native_GetBotUpdateCount},
+    {"TF2RustBots_SetBotGoal", Native_SetBotGoal},
+    {"TF2RustBots_ClearBotGoal", Native_ClearBotGoal},
     {"TF2RustBots_TickBot", Native_TickBot},
     {"TF2RustBots_FindPathFromBot", Native_FindPathFromBot},
     {nullptr, nullptr},
@@ -695,6 +745,34 @@ uint32_t TF2RustBotsExtension::GetBotUpdateCount(const int client) const noexcep
     return bots_[static_cast<size_t>(client)].updateCount;
 }
 
+bool TF2RustBotsExtension::SetBotGoal(
+    const int client,
+    const SpawnAiVec3 goalPosition) noexcept {
+    if (!IsBotRegistered(client)
+        || !std::isfinite(goalPosition.x)
+        || !std::isfinite(goalPosition.y)
+        || !std::isfinite(goalPosition.z)) {
+        return false;
+    }
+
+    BotRegistration &registration = bots_[static_cast<size_t>(client)];
+    registration.goalPosition = goalPosition;
+    registration.hasGoal = true;
+    return true;
+}
+
+bool TF2RustBotsExtension::ClearBotGoal(const int client) noexcept {
+    if (!IsBotRegistered(client)) {
+        return false;
+    }
+
+    BotRegistration &registration = bots_[static_cast<size_t>(client)];
+    const bool hadGoal = registration.hasGoal;
+    registration.hasGoal = false;
+    registration.goalPosition = SpawnAiVec3{};
+    return hadGoal;
+}
+
 SpawnAiStatus TF2RustBotsExtension::FindPathFromBot(
     const int client,
     const SpawnAiVec3 goalPosition,
@@ -794,11 +872,13 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
     const int client,
     const int classId,
     const uint64_t serverTick,
-    const double gameTimeSeconds) noexcept {
+    const double gameTimeSeconds,
+    SpawnAiAction *actionOut) noexcept {
     if (!IsBotRegistered(client)
         || classId < 0
         || classId > 9
-        || !std::isfinite(gameTimeSeconds)) {
+        || !std::isfinite(gameTimeSeconds)
+        || actionOut == nullptr) {
         return SPAWN_AI_STATUS_INVALID_ARGUMENT;
     }
 
@@ -935,7 +1015,10 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
     bot.team = team;
     bot.class_id = classId;
     bot.flags = SPAWN_AI_BOT_ENABLED;
-    bot.goal_kind = SPAWN_AI_GOAL_NONE;
+    bot.goal_kind = registration.hasGoal
+        ? SPAWN_AI_GOAL_POSITION
+        : SPAWN_AI_GOAL_NONE;
+    bot.goal_position = registration.goalPosition;
 
     SpawnAiFrameInput frame{};
     frame.struct_size = static_cast<uint32_t>(sizeof(frame));
@@ -954,14 +1037,22 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
         return status;
     }
 
-    // Stage 4A still uses a read-only command pipeline. Do not alter user
-    // commands until action application is implemented and tested separately.
+    constexpr uint32_t kSupportedActionFlags =
+        SPAWN_AI_ACTION_SET_VIEW_ANGLES | SPAWN_AI_ACTION_SET_MOVEMENT;
     if (actionCount != 1
         || action.entity_index != static_cast<uint32_t>(client)
-        || action.flags != 0) {
-        ReportSnapshotFailure(client, "Rust returned an unexpected neutral action");
+        || (action.flags & ~kSupportedActionFlags) != 0
+        || !std::isfinite(action.forward_move)
+        || !std::isfinite(action.side_move)
+        || !std::isfinite(action.up_move)
+        || !std::isfinite(action.view_angles.x)
+        || !std::isfinite(action.view_angles.y)
+        || !std::isfinite(action.view_angles.z)) {
+        ReportSnapshotFailure(client, "Rust returned an invalid navigation action");
         return SPAWN_AI_STATUS_INVALID_DATA;
     }
+
+    *actionOut = action;
 
     registration.previousOrigin = origin;
     registration.previousSampleTime = gameTimeSeconds;
