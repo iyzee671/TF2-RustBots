@@ -9,7 +9,7 @@ use crate::abi::{
 };
 use core::mem::size_of;
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 
 const NAV_AREA_BLOCKED: u32 = 1 << 0;
 const NAV_AREA_JUMP: u32 = 1 << 2;
@@ -287,6 +287,95 @@ impl NavGraph {
         }
 
         nearest.map(|(index, _)| self.nodes[index].id)
+    }
+
+    /// Select a deterministic pseudo-random area centre reachable from the
+    /// supplied start position through directed navmesh connections. Areas in
+    /// the preferred distance band are used when possible; smaller maps fall
+    /// back to any other reachable area at least 96 units away.
+    pub(crate) fn random_reachable_goal(
+        &self,
+        start_position: crate::abi::SpawnAiVec3,
+        min_distance: f32,
+        max_distance: f32,
+        seed: u64,
+    ) -> Option<(crate::abi::SpawnAiVec3, u32)> {
+        let start = Vec3::from_abi(start_position);
+        if !start.is_finite()
+            || !min_distance.is_finite()
+            || !max_distance.is_finite()
+            || min_distance < 0.0
+            || max_distance <= min_distance
+            || max_distance > 16384.0
+        {
+            return None;
+        }
+
+        let start_area_id = self.find_nearest_area(start_position, 512.0)?;
+        let &start_index = self.area_index.get(&start_area_id)?;
+        let min_squared = min_distance * min_distance;
+        let max_squared = max_distance * max_distance;
+
+        let mut visited = vec![false; self.nodes.len()];
+        let mut queue = VecDeque::new();
+        let mut preferred = Vec::new();
+        let mut fallback = Vec::new();
+        visited[start_index] = true;
+        queue.push_back(start_index);
+
+        while let Some(current_index) = queue.pop_front() {
+            for edge in &self.nodes[current_index].edges {
+                let next_index = edge.to;
+                if visited[next_index]
+                    || self.nodes[next_index].flags & NAV_AREA_BLOCKED != 0
+                {
+                    continue;
+                }
+
+                visited[next_index] = true;
+                queue.push_back(next_index);
+
+                let candidate = &self.nodes[next_index];
+                let dx = candidate.center.x - start.x;
+                let dy = candidate.center.y - start.y;
+                let distance_squared = dx * dx + dy * dy;
+                if !distance_squared.is_finite() || distance_squared < 96.0 * 96.0 {
+                    continue;
+                }
+
+                fallback.push(next_index);
+                if distance_squared >= min_squared && distance_squared <= max_squared {
+                    preferred.push(next_index);
+                }
+            }
+        }
+
+        let candidates = if preferred.is_empty() {
+            &fallback
+        } else {
+            &preferred
+        };
+        if candidates.is_empty() {
+            return None;
+        }
+
+        // SplitMix64 keeps random goal selection dependency-free and makes it
+        // reproducible in tests while accepting a fresh SourceMod seed at runtime.
+        let mut value = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        value ^= value >> 31;
+        let selected_index = (value % candidates.len() as u64) as usize;
+        let selected = &self.nodes[candidates[selected_index]];
+
+        Some((
+            crate::abi::SpawnAiVec3 {
+                x: selected.center.x,
+                y: selected.center.y,
+                z: selected.center.z,
+            },
+            selected.id,
+        ))
     }
 
     /// Return a transition waypoint just beyond the shared portal.
