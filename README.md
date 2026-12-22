@@ -259,6 +259,7 @@ The `path` command is diagnostic only. To move a bot manually, assign a destinat
 | Direction-aware drop-down / jump-up traversal | 0.18.0 uses TF2's 72-unit maximum jump height and reproduces ComputePortal geometry; per-edge deltaZ diagnostics added; Windows/Linux CI passed; SourcePawn compile and live Harvest verification pending |
 | Live route visualization | 0.19.0 adds `sm_rustbots_visualize_paths` with green walk, orange jump and blue drop beams; SourcePawn compile passes with 1.13.0.7344; live TF2 verification pending |
 | Live movement diagnostics | 0.20.0 compares Rust commands with engine velocity/displacement; 0.21.0 adds explicit Rust zero-command reason codes; Windows/Linux CI validation pending |
+| Final destination projection into resolved nav-area footprint | Implemented in 0.22.0; Rust regression tests added; Windows/Linux CI and live Harvest validation pending |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
 
