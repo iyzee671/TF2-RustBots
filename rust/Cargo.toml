@@ -1,0 +1,16 @@
+[package]
+name = "spawn-ai-core"
+version = "0.1.0"
+edition = "2021"
+description = "Native Rust AI core for TF2-RustBots player bots"
+
+[lib]
+name = "spawn_ai_core"
+crate-type = ["staticlib"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "unwind"
+
+[dependencies]

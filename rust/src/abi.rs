@@ -1,0 +1,134 @@
+//! Rust mirror of the public C ABI in `abi/spawn_ai.h`.
+//!
+//! Keep field order, integer widths, pointer constness and repr(C) in sync
+//! with the header. Do not put Rust-owned containers or engine objects here.
+
+pub const ABI_VERSION: u32 = 1;
+pub const MAX_BOTS_PER_TICK: u32 = 64;
+pub const MAX_PLAYERS: u32 = 128;
+pub const MAX_NAV_AREAS: u32 = 65_536;
+pub const MAX_NAV_CONNECTIONS: u32 = 524_288;
+
+pub const STATUS_OK: i32 = 0;
+pub const STATUS_INVALID_ARGUMENT: i32 = 1;
+pub const STATUS_ABI_MISMATCH: i32 = 2;
+pub const STATUS_BUFFER_TOO_SMALL: i32 = 3;
+pub const STATUS_INVALID_DATA: i32 = 4;
+pub const STATUS_INTERNAL_ERROR: i32 = 5;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SpawnAiVec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SpawnAiPlayerSnapshot {
+    pub struct_size: u32,
+    pub entity_index: u32,
+    pub user_id: u32,
+    pub team: i32,
+    pub class_id: i32,
+    pub flags: u32,
+    pub health: i32,
+    pub max_health: i32,
+    pub origin: SpawnAiVec3,
+    pub velocity: SpawnAiVec3,
+    pub eye_angles: SpawnAiVec3,
+    pub active_weapon_definition_index: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SpawnAiNavAreaSnapshot {
+    pub struct_size: u32,
+    pub area_id: u32,
+    pub flags: u32,
+    pub first_connection: u32,
+    pub connection_count: u32,
+    pub center: SpawnAiVec3,
+    pub half_width: f32,
+    pub half_depth: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SpawnAiNavConnectionSnapshot {
+    pub struct_size: u32,
+    pub from_area_id: u32,
+    pub to_area_id: u32,
+    pub flags: u32,
+    pub traversal_cost: f32,
+    pub portal_center: SpawnAiVec3,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SpawnAiWorldSnapshot {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub server_tick: u64,
+    pub map_generation: u32,
+    pub reserved: u32,
+    pub game_time_seconds: f64,
+    pub players: *const SpawnAiPlayerSnapshot,
+    pub player_count: u32,
+    pub nav_areas: *const SpawnAiNavAreaSnapshot,
+    pub nav_area_count: u32,
+    pub nav_connections: *const SpawnAiNavConnectionSnapshot,
+    pub nav_connection_count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SpawnAiBotInput {
+    pub struct_size: u32,
+    pub entity_index: u32,
+    pub user_id: u32,
+    pub team: i32,
+    pub class_id: i32,
+    pub flags: u32,
+    pub goal_kind: u32,
+    pub target_entity_index: u32,
+    pub reserved: u32,
+    pub goal_position: SpawnAiVec3,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SpawnAiFrameInput {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub world: *const SpawnAiWorldSnapshot,
+    pub bots: *const SpawnAiBotInput,
+    pub bot_count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SpawnAiAction {
+    pub struct_size: u32,
+    pub entity_index: u32,
+    pub flags: u32,
+    pub buttons_mask: u64,
+    pub buttons: u64,
+    pub weapon_definition_index: i32,
+    pub reserved: u32,
+    pub forward_move: f32,
+    pub side_move: f32,
+    pub up_move: f32,
+    pub view_angles: SpawnAiVec3,
+}
+
+#[repr(C)]
+pub struct SpawnAiFrameOutput {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub actions: *mut SpawnAiAction,
+    pub action_capacity: u32,
+    pub action_count: u32,
+}

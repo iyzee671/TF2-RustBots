@@ -1,0 +1,34 @@
+name: native-core-ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust tests
+        run: cargo test --manifest-path rust/Cargo.toml
+
+      - name: Rust release build
+        run: cargo build --manifest-path rust/Cargo.toml --release
+
+      - name: Configure C++ ABI checks
+        run: cmake -S native -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build C++/Rust ABI smoke test
+        run: cmake --build build --config Release
+
+      - name: Run C++/Rust ABI smoke test
+        run: ctest --test-dir build --build-config Release --output-on-failure

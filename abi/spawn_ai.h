@@ -1,0 +1,188 @@
+#ifndef SPAWN_AI_ABI_H
+#define SPAWN_AI_ABI_H
+
+/*
+ * Public C ABI shared by the C++ SourceMod extension and the Rust AI core.
+ * Keep this header and rust/src/abi.rs in sync. All structs are plain-data
+ * records. Pointers are borrowed only for the duration of spawn_ai_update().
+ */
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SPAWN_AI_ABI_VERSION 1u
+#define SPAWN_AI_MAX_BOTS_PER_TICK 64u
+#define SPAWN_AI_MAX_PLAYERS 128u
+#define SPAWN_AI_MAX_NAV_AREAS 65536u
+#define SPAWN_AI_MAX_NAV_CONNECTIONS 524288u
+
+typedef struct SpawnAiContext SpawnAiContext;
+
+typedef enum SpawnAiStatus {
+    SPAWN_AI_STATUS_OK = 0,
+    SPAWN_AI_STATUS_INVALID_ARGUMENT = 1,
+    SPAWN_AI_STATUS_ABI_MISMATCH = 2,
+    SPAWN_AI_STATUS_BUFFER_TOO_SMALL = 3,
+    SPAWN_AI_STATUS_INVALID_DATA = 4,
+    SPAWN_AI_STATUS_INTERNAL_ERROR = 5
+} SpawnAiStatus;
+
+typedef struct SpawnAiVec3 {
+    float x;
+    float y;
+    float z;
+} SpawnAiVec3;
+
+/* SpawnAiPlayerSnapshot.flags */
+enum SpawnAiPlayerFlags {
+    SPAWN_AI_PLAYER_ALIVE = 1u << 0,
+    SPAWN_AI_PLAYER_FAKE_CLIENT = 1u << 1,
+    SPAWN_AI_PLAYER_GROUNDED = 1u << 2,
+    SPAWN_AI_PLAYER_DUCKING = 1u << 3,
+    SPAWN_AI_PLAYER_INVULNERABLE = 1u << 4,
+    SPAWN_AI_PLAYER_CARRYING_OBJECTIVE = 1u << 5
+};
+
+typedef struct SpawnAiPlayerSnapshot {
+    uint32_t struct_size;
+    uint32_t entity_index;
+    uint32_t user_id;
+    int32_t team;
+    int32_t class_id;
+    uint32_t flags;
+    int32_t health;
+    int32_t max_health;
+    SpawnAiVec3 origin;
+    SpawnAiVec3 velocity;
+    SpawnAiVec3 eye_angles;
+    uint32_t active_weapon_definition_index;
+    uint32_t reserved;
+} SpawnAiPlayerSnapshot;
+
+/* SpawnAiNavAreaSnapshot.flags */
+enum SpawnAiNavAreaFlags {
+    SPAWN_AI_NAV_BLOCKED = 1u << 0,
+    SPAWN_AI_NAV_CROUCH = 1u << 1,
+    SPAWN_AI_NAV_JUMP = 1u << 2,
+    SPAWN_AI_NAV_LADDER = 1u << 3,
+    SPAWN_AI_NAV_RED_SPAWN = 1u << 4,
+    SPAWN_AI_NAV_BLUE_SPAWN = 1u << 5,
+    SPAWN_AI_NAV_SETUP_GATE = 1u << 6
+};
+
+typedef struct SpawnAiNavAreaSnapshot {
+    uint32_t struct_size;
+    uint32_t area_id;
+    uint32_t flags;
+    uint32_t first_connection;
+    uint32_t connection_count;
+    SpawnAiVec3 center;
+    float half_width;
+    float half_depth;
+} SpawnAiNavAreaSnapshot;
+
+typedef struct SpawnAiNavConnectionSnapshot {
+    uint32_t struct_size;
+    uint32_t from_area_id;
+    uint32_t to_area_id;
+    uint32_t flags;
+    float traversal_cost;
+    SpawnAiVec3 portal_center;
+} SpawnAiNavConnectionSnapshot;
+
+typedef struct SpawnAiWorldSnapshot {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    uint64_t server_tick;
+    uint32_t map_generation;
+    uint32_t reserved;
+    double game_time_seconds;
+    const SpawnAiPlayerSnapshot *players;
+    uint32_t player_count;
+    const SpawnAiNavAreaSnapshot *nav_areas;
+    uint32_t nav_area_count;
+    const SpawnAiNavConnectionSnapshot *nav_connections;
+    uint32_t nav_connection_count;
+} SpawnAiWorldSnapshot;
+
+/* SpawnAiBotInput.flags */
+enum SpawnAiBotIntentFlags {
+    SPAWN_AI_BOT_ENABLED = 1u << 0,
+    SPAWN_AI_BOT_COMBAT_ACTIVE = 1u << 1,
+    SPAWN_AI_BOT_HOLD_POSITION = 1u << 2
+};
+
+typedef enum SpawnAiGoalKind {
+    SPAWN_AI_GOAL_NONE = 0,
+    SPAWN_AI_GOAL_POSITION = 1,
+    SPAWN_AI_GOAL_ENTITY = 2
+} SpawnAiGoalKind;
+
+typedef struct SpawnAiBotInput {
+    uint32_t struct_size;
+    uint32_t entity_index;
+    uint32_t user_id;
+    int32_t team;
+    int32_t class_id;
+    uint32_t flags;
+    uint32_t goal_kind;
+    uint32_t target_entity_index;
+    uint32_t reserved;
+    SpawnAiVec3 goal_position;
+} SpawnAiBotInput;
+
+typedef struct SpawnAiFrameInput {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    const SpawnAiWorldSnapshot *world;
+    const SpawnAiBotInput *bots;
+    uint32_t bot_count;
+} SpawnAiFrameInput;
+
+/* SpawnAiAction.flags */
+enum SpawnAiActionFlags {
+    SPAWN_AI_ACTION_SET_VIEW_ANGLES = 1u << 0,
+    SPAWN_AI_ACTION_SET_MOVEMENT = 1u << 1,
+    SPAWN_AI_ACTION_SET_BUTTONS = 1u << 2,
+    SPAWN_AI_ACTION_SELECT_WEAPON = 1u << 3
+};
+
+typedef struct SpawnAiAction {
+    uint32_t struct_size;
+    uint32_t entity_index;
+    uint32_t flags;
+    uint64_t buttons_mask;
+    uint64_t buttons;
+    int32_t weapon_definition_index;
+    uint32_t reserved;
+    float forward_move;
+    float side_move;
+    float up_move;
+    SpawnAiVec3 view_angles;
+} SpawnAiAction;
+
+typedef struct SpawnAiFrameOutput {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    SpawnAiAction *actions;
+    uint32_t action_capacity;
+    uint32_t action_count;
+} SpawnAiFrameOutput;
+
+/* ABI functions. No exception/panic may cross this boundary. */
+uint32_t spawn_ai_get_abi_version(void);
+SpawnAiContext *spawn_ai_create(void);
+void spawn_ai_destroy(SpawnAiContext *context);
+SpawnAiStatus spawn_ai_update(
+    SpawnAiContext *context,
+    const SpawnAiFrameInput *input,
+    SpawnAiFrameOutput *output);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* SPAWN_AI_ABI_H */
