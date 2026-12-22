@@ -62,6 +62,7 @@ int main() {
     SpawnAiBotInput bot{};
     bot.struct_size = static_cast<std::uint32_t>(sizeof(bot));
     bot.entity_index = 1;
+    bot.user_id = player.user_id;
     bot.team = 2;
     bot.class_id = 1;
     bot.flags = SPAWN_AI_BOT_ENABLED;
