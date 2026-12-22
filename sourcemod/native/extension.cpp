@@ -50,11 +50,86 @@ bool IsFiniteVector(const Vector &value) noexcept {
         && std::isfinite(value.z);
 }
 
-Vector EstimatePortalCenter(const CNavArea *from, const CNavArea *to) noexcept {
+constexpr float kNavStepHeight = 18.0f;
+constexpr float kNavSingleJumpHeight = 41.8f;
+
+NavDirType OppositeNavDirection(const NavDirType direction) noexcept {
+    switch (direction) {
+        case NORTH: return SOUTH;
+        case SOUTH: return NORTH;
+        case EAST: return WEST;
+        case WEST: return EAST;
+        default: return NUM_DIRECTIONS;
+    }
+}
+
+bool EstimateNavEdgeHeight(
+    const CNavArea *area,
+    const NavDirType direction,
+    const float x,
+    const float y,
+    float *height) noexcept {
+    if (area == nullptr || height == nullptr) {
+        return false;
+    }
+
+    Vector first;
+    Vector second;
+    float coordinate = 0.0f;
+    bool interpolateAlongX = true;
+
+    switch (direction) {
+        case NORTH:
+            first = area->GetCorner(NORTH_WEST);
+            second = area->GetCorner(NORTH_EAST);
+            coordinate = x;
+            break;
+        case SOUTH:
+            first = area->GetCorner(SOUTH_WEST);
+            second = area->GetCorner(SOUTH_EAST);
+            coordinate = x;
+            break;
+        case EAST:
+            first = area->GetCorner(NORTH_EAST);
+            second = area->GetCorner(SOUTH_EAST);
+            coordinate = y;
+            interpolateAlongX = false;
+            break;
+        case WEST:
+            first = area->GetCorner(NORTH_WEST);
+            second = area->GetCorner(SOUTH_WEST);
+            coordinate = y;
+            interpolateAlongX = false;
+            break;
+        default:
+            return false;
+    }
+
+    const float start = interpolateAlongX ? first.x : first.y;
+    const float end = interpolateAlongX ? second.x : second.y;
+    const float span = end - start;
+    const float fraction = std::abs(span) > 0.001f
+        ? std::clamp((coordinate - start) / span, 0.0f, 1.0f)
+        : 0.5f;
+    *height = first.z + (second.z - first.z) * fraction;
+    return std::isfinite(*height);
+}
+
+Vector EstimatePortalCenter(
+    const CNavArea *from,
+    const CNavArea *to,
+    const NavDirType direction,
+    float *heightChange) noexcept {
     const Vector fromNorthWest = from->GetCorner(NORTH_WEST);
     const Vector fromSouthEast = from->GetCorner(SOUTH_EAST);
     const Vector toNorthWest = to->GetCorner(NORTH_WEST);
     const Vector toSouthEast = to->GetCorner(SOUTH_EAST);
+
+    const Vector &fromCenter = from->GetCenter();
+    const Vector &toCenter = to->GetCenter();
+    if (heightChange != nullptr) {
+        *heightChange = toCenter.z - fromCenter.z;
+    }
 
     const float minX = std::max(fromNorthWest.x, toNorthWest.x);
     const float maxX = std::min(fromSouthEast.x, toSouthEast.x);
@@ -64,18 +139,23 @@ Vector EstimatePortalCenter(const CNavArea *from, const CNavArea *to) noexcept {
     if (minX <= maxX && minY <= maxY) {
         const float x = (minX + maxX) * 0.5f;
         const float y = (minY + maxY) * 0.5f;
-        // Keep this extraction free of non-inline CNavArea calls: the
-        // extension does not link against server.dll. The shared boundary
-        // gives us exact XY; centre heights provide a stable Z estimate.
-        const float fromZ = from->GetCenter().z;
-        const float toZ = to->GetCenter().z;
-        if (std::isfinite(fromZ) && std::isfinite(toZ)) {
-            return Vector(x, y, (fromZ + toZ) * 0.5f);
+        float fromEdgeZ = 0.0f;
+        float toEdgeZ = 0.0f;
+        const NavDirType opposite = OppositeNavDirection(direction);
+
+        // These edge heights describe the actual navmesh portal surfaces.
+        // Unlike area-centre heights, they preserve vertical discontinuities
+        // between connected areas such as a ground-to-window ledge traversal.
+        if (opposite != NUM_DIRECTIONS
+            && EstimateNavEdgeHeight(from, direction, x, y, &fromEdgeZ)
+            && EstimateNavEdgeHeight(to, opposite, x, y, &toEdgeZ)) {
+            if (heightChange != nullptr) {
+                *heightChange = toEdgeZ - fromEdgeZ;
+            }
+            return Vector(x, y, (fromEdgeZ + toEdgeZ) * 0.5f);
         }
     }
 
-    const Vector &fromCenter = from->GetCenter();
-    const Vector &toCenter = to->GetCenter();
     return Vector(
         (fromCenter.x + toCenter.x) * 0.5f,
         (fromCenter.y + toCenter.y) * 0.5f,
@@ -631,8 +711,13 @@ bool TF2RustBotsExtension::BuildNavigationSnapshot() noexcept {
                         return false;
                     }
 
-                    const Vector portal = EstimatePortalCenter(area, adjacent);
-                    if (!IsFiniteVector(portal)) {
+                    float connectionHeightChange = 0.0f;
+                    const Vector portal = EstimatePortalCenter(
+                        area,
+                        adjacent,
+                        static_cast<NavDirType>(direction),
+                        &connectionHeightChange);
+                    if (!IsFiniteVector(portal) || !std::isfinite(connectionHeightChange)) {
                         if (!navSnapshotFailureLogged_) {
                             navSnapshotFailureLogged_ = true;
                             smutils->LogMessage(myself, "Navmesh extraction rejected: invalid portal estimate.");
@@ -644,6 +729,10 @@ bool TF2RustBotsExtension::BuildNavigationSnapshot() noexcept {
                     connection.struct_size = static_cast<uint32_t>(sizeof(connection));
                     connection.from_area_id = area->GetID();
                     connection.to_area_id = adjacent->GetID();
+                    if (connectionHeightChange > kNavStepHeight
+                        && connectionHeightChange <= kNavSingleJumpHeight) {
+                        connection.flags |= SPAWN_AI_NAV_CONNECTION_JUMP_UP;
+                    }
                     connection.traversal_cost = traversalCost;
                     connection.portal_center = SpawnAiVec3{portal.x, portal.y, portal.z};
                     connections.push_back(connection);
