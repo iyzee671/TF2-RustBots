@@ -142,6 +142,8 @@ if (CARGO_EXECUTABLE)
         target_compile_definitions(tf2_rustbots_extension PRIVATE
             SOURCEMOD_BUILD
             HAVE_STDINT_H
+            GAME_DLL
+            TF_DLL
         )
         target_link_libraries(tf2_rustbots_extension PRIVATE
             spawn_ai_native_bridge
