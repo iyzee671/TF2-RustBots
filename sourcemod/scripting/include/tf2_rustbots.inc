@@ -77,7 +77,7 @@ native int TF2RustBots_FindPathFromBot(
     float goalZ,
     float maxSnapDistance,
     int maxExpansions,
-    int pathAreaIds[],
+    int[] pathAreaIds,
     int pathCapacity,
     int &pathCount,
     int &startAreaId,
