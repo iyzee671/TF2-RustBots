@@ -52,8 +52,8 @@ const BOT_NAV_STUCK_JUMP_ATTEMPTS: u8 = 1;
 const BOT_NAV_JUMP_TRIGGER_DISTANCE: f32 = 64.0;
 const BOT_NAV_BUTTON_JUMP: u64 = 1 << 1;
 const BOT_NAV_V2_MAX_YAW_RATE: f32 = 540.0;
-const BOT_NAV_V2_TARGET_RESPONSE_SECONDS: f32 = 0.10;
-const BOT_NAV_V2_YAW_RESPONSE_SECONDS: f32 = 0.08;
+const BOT_NAV_V2_TARGET_RESPONSE_SECONDS: f32 = 0.04;
+const BOT_NAV_V2_YAW_RESPONSE_SECONDS: f32 = 0.06;
 const BOT_NAV_V2_SPEED_ACCEL_RESPONSE_SECONDS: f32 = 0.16;
 const BOT_NAV_V2_SPEED_BRAKE_RESPONSE_SECONDS: f32 = 0.06;
 
@@ -1039,14 +1039,14 @@ fn turn_speed_scale(target_yaw: f32, current_yaw: f32) -> f32 {
 
 fn turn_speed_scale_v2(target_yaw: f32, current_yaw: f32) -> f32 {
     let turn_delta = normalize_yaw(target_yaw - current_yaw).abs();
-    if turn_delta <= 20.0 {
+    if turn_delta <= 10.0 {
         1.0
-    } else if turn_delta <= 60.0 {
-        1.0 - ((turn_delta - 20.0) / 40.0) * 0.25
-    } else if turn_delta <= 110.0 {
-        0.75 - ((turn_delta - 60.0) / 50.0) * 0.25
+    } else if turn_delta <= 45.0 {
+        1.0 - ((turn_delta - 10.0) / 35.0) * 0.30
+    } else if turn_delta <= 90.0 {
+        0.70 - ((turn_delta - 45.0) / 45.0) * 0.35
     } else {
-        0.50
+        0.35
     }
 }
 
@@ -2404,6 +2404,20 @@ mod tests {
         assert!(result.is_err());
         assert!(context.navigation.is_none());
         assert_eq!(world.nav_area_count, 1);
+    }
+
+    #[test]
+    fn v2_corner_speed_scale_brakes_monotonically_for_sharper_turns() {
+        let straight = turn_speed_scale_v2(10.0, 0.0);
+        let moderate = turn_speed_scale_v2(45.0, 0.0);
+        let sharp = turn_speed_scale_v2(90.0, 0.0);
+        let reversal = turn_speed_scale_v2(135.0, 0.0);
+
+        assert_eq!(straight, 1.0);
+        assert!(moderate < straight);
+        assert!(sharp < moderate);
+        assert!(reversal <= sharp);
+        assert!(reversal >= 0.35);
     }
 
     #[test]
