@@ -263,7 +263,10 @@ impl SpawnAiContext {
             state.last_progress_time = game_time_seconds;
             state.has_progress_sample = true;
         } else {
-            let moved_squared = distance_squared(state.last_progress_position, player.origin);
+            // Vertical bobbing from repeated jumps is not route progress. Track
+            // horizontal displacement so a bot cannot remain stuck forever by
+            // repeatedly rising and falling against an obstruction.
+            let moved_squared = horizontal_distance_squared(state.last_progress_position, player.origin);
             if moved_squared >= BOT_NAV_PROGRESS_DISTANCE * BOT_NAV_PROGRESS_DISTANCE {
                 state.last_progress_position = player.origin;
                 state.last_progress_time = game_time_seconds;
@@ -384,6 +387,12 @@ fn distance_squared(a: abi::SpawnAiVec3, b: abi::SpawnAiVec3) -> f32 {
     let dy = a.y - b.y;
     let dz = a.z - b.z;
     dx * dx + dy * dy + dz * dz
+}
+
+fn horizontal_distance_squared(a: abi::SpawnAiVec3, b: abi::SpawnAiVec3) -> f32 {
+    let dx = a.x - b.x;
+    let dy = a.y - b.y;
+    dx * dx + dy * dy
 }
 
 fn normalize_yaw(mut yaw: f32) -> f32 {
@@ -1073,43 +1082,59 @@ mod tests {
     }
 
     #[test]
-    fn bot_jumps_while_stuck_before_blacklisting_and_rerouting() {
+    fn vertical_jump_motion_does_not_prevent_stuck_recovery() {
         let mut context = navigation_detour_context();
         let bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
-        let mut player = navigation_test_player(0.0, 77);
-        player.flags |= SPAWN_AI_PLAYER_GROUNDED;
+        let mut grounded = navigation_test_player(0.0, 77);
+        grounded.flags |= SPAWN_AI_PLAYER_GROUNDED;
 
-        let first = context.action_for_bot(&bot, Some(&player), 1.0);
+        let first = context.action_for_bot(&bot, Some(&grounded), 1.0);
         assert!(first.forward_move > 0.0);
         assert_eq!(context.bot_navigation.get(&2).unwrap().route, vec![10, 20]);
 
-        // The first stuck timeout emits a one-command jump and preserves
-        // forward movement so the bot can hop over the obstruction.
-        let first_jump = context.action_for_bot(&bot, Some(&player), 1.9);
+        // Jumping vertically without changing XY must not reset the stuck
+        // timer. While airborne, recovery waits for the next grounded check.
+        let mut airborne = grounded;
+        airborne.flags &= !SPAWN_AI_PLAYER_GROUNDED;
+        airborne.origin.z = 24.0;
+        let airborne_check = context.action_for_bot(&bot, Some(&airborne), 1.9);
+        assert!(airborne_check.forward_move > 0.0);
+        assert_eq!(airborne_check.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 0);
+        assert!(context.bot_navigation.get(&2).unwrap().avoided_edges.is_empty());
+
+        // Returning to the original height still counts as no horizontal
+        // progress, so the first grounded jump attempt is emitted.
+        let first_jump = context.action_for_bot(&bot, Some(&grounded), 2.8);
         assert!(first_jump.forward_move > 0.0);
         assert_ne!(first_jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
         assert_eq!(first_jump.buttons_mask, BOT_NAV_BUTTON_JUMP);
         assert_eq!(first_jump.buttons, BOT_NAV_BUTTON_JUMP);
         assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 1);
-        assert!(context.bot_navigation.get(&2).unwrap().avoided_edges.is_empty());
 
-        // A second unsuccessful stuck interval triggers another jump pulse.
-        let second_jump = context.action_for_bot(&bot, Some(&player), 2.8);
+        // A second vertical jump arc also cannot keep the stuck timer alive.
+        let second_airborne = context.action_for_bot(&bot, Some(&airborne), 3.7);
+        assert!(second_airborne.forward_move > 0.0);
+        assert_eq!(second_airborne.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 1);
+
+        let second_jump = context.action_for_bot(&bot, Some(&grounded), 4.6);
         assert!(second_jump.forward_move > 0.0);
         assert_ne!(second_jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
         assert_eq!(second_jump.buttons_mask, BOT_NAV_BUTTON_JUMP);
         assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 2);
         assert!(context.bot_navigation.get(&2).unwrap().avoided_edges.is_empty());
 
-        // Only after both jump attempts fail does the old detour recovery run.
-        let reroute = context.action_for_bot(&bot, Some(&player), 3.7);
+        // Even while in another vertical jump arc, the third stuck timeout
+        // reaches the alternate-route fallback after both jumps have failed.
+        let reroute = context.action_for_bot(&bot, Some(&airborne), 5.5);
         assert_eq!(reroute.forward_move, 0.0);
         let state = context.bot_navigation.get(&2).unwrap();
         assert_eq!(state.avoided_edges, vec![(10, 20)]);
         assert_eq!(state.route, vec![10, 30, 20]);
         assert_eq!(state.stuck_jump_attempts, 0);
 
-        let alternate = context.action_for_bot(&bot, Some(&player), 3.71);
+        let alternate = context.action_for_bot(&bot, Some(&airborne), 5.51);
         assert!(alternate.forward_move > 0.0);
         assert!((alternate.view_angles.y - 90.0).abs() < 0.001);
     }
