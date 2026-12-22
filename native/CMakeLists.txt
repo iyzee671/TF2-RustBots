@@ -133,6 +133,8 @@ if (CARGO_EXECUTABLE)
             "${SOURCEMOD_SDK}/public/amtl"
             "${SOURCEMOD_SDK}/public/amtl/amtl"
             "${HL2SDK_TF2}/public"
+            "${HL2SDK_TF2}/public/tier0"
+            "${HL2SDK_TF2}/public/tier1"
             "${HL2SDK_TF2}/game/server"
             "${HL2SDK_TF2}/game/shared"
         )
