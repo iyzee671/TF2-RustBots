@@ -29,6 +29,12 @@ native bool TF2RustBots_IsBotRegistered(int client);
 /** Returns the number of successful Rust command-pipeline updates for this bot. */
 native int TF2RustBots_GetBotUpdateCount(int client);
 
+/**
+ * Returns the live player collision hull through TF2 IPlayerInfo.
+ * mins and maxs are relative to the player's world-space origin.
+ */
+native bool TF2RustBots_GetBotHull(int client, float mins[3], float maxs[3]);
+
 /** Sets or replaces a managed bot's world-space movement destination. */
 native bool TF2RustBots_SetBotGoal(int client, float goalX, float goalY, float goalZ);
 
