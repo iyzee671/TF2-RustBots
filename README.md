@@ -149,15 +149,16 @@ This is a route preview reconstructed by the same read-only path-query native us
 
 Version 0.22.0 projects the final steering point into the resolved destination nav area's footprint. A* already snapped the requested world position to a nearby goal area, but the route follower previously kept steering toward the original coordinates. When a requested point was outside that area, a bot could finish the navmesh route and then walk directly into a wall or an inaccessible building edge. The final point is now clamped to the area rectangle with 24 units of player-hull clearance; an in-area coordinate is preserved, and an incompatible height is resolved to the area's surface height. Rust regression tests cover both out-of-area projection and preservation of valid in-area goals. This addresses unreachable final approach points; obstructions at intermediate doorways and corners still require live validation and may need a separate local-recovery improvement.
 
-## Navigation V2 — experimental rewrite branch
+## Navigation V2 — primary route follower
 
 The `navigation-v2` branch is a parallel rewrite of route execution, using
-the previous SPawn implementation as the behavioural reference. The existing
-V1 follower remains the default. V2 can be selected at runtime through the
-default-off SourceMod ConVar `sm_rustbots_navigation_v2`; it has passed initial
-live tests for elevated destinations, blocked-route reconstruction and seven
-bots moving toward a shared destination. Keep it opt-in while broader
-repeatability and crowding tests continue.
+the previous SPawn implementation as the behavioural reference. V2 is now
+the default follower because its initial live tests have outperformed V1:
+elevated destinations, blocked-route reconstruction, recovery around multiple
+obstacles and seven bots moving toward a shared destination. The SourceMod
+ConVar `sm_rustbots_navigation_v2` defaults to `1`; set it to `0` to fall back
+to V1 for A/B testing. Keep the branch and draft PR isolated until broader
+repeatability and crowding tests are complete.
 
 The current V2 slices add:
 
@@ -195,9 +196,10 @@ The portal follower, progress tracker and recovery controller are now
 connected to a separate per-bot Rust runtime path. The C ABI structure layout
 is unchanged; an existing `SpawnAiBotInput.flags` bit selects V2. The SourceMod
 ConVar `sm_rustbots_navigation_v2` passes that bit to Rust and defaults to
-`0`, preserving V1 behaviour unless explicitly enabled. V2 owns its own route
-cursor and retryable temporary recovery state. Route rebuild failures are
-retried rather than permanently latching the bot as failed.
+`1`, making V2 the active follower by default while retaining V1 as a runtime
+fallback. V2 owns its own route cursor and retryable temporary recovery state.
+Route rebuild failures are retried rather than permanently latching the bot
+as failed.
 
 The seven-point clearance probe generator and lane-selection policy are still
 engine-independent: the current runtime does not yet feed actual TF2 hull
@@ -313,7 +315,7 @@ To query a route, use the bot's client index shown by `sm_rustbots_status` and s
 
 The example coordinates are placeholders; choose a goal point on the current map. A successful response prints the resolved start/goal area IDs and the ordered route area IDs. Status 6 means the Rust graph is not cached for this map, 7 means the start or goal could not be snapped within 512 units, 8 means no route exists, 9 means the 8,192-expansion budget was reached, and 3 means the route exceeds the 512-area diagnostic output buffer.
 
-The `path` command is diagnostic only. `sm_rustbots_navigation_v2` defaults to `0` (the established V1 follower); set it to `1` to opt all managed bots into the experimental Rust V2 portal follower, and return it to `0` to restore V1. V2 keeps the existing SourcePawn local hull-steering correction active. The experimental V2 clearance-lane selector is not yet connected to live hull-sweep observations, so this switch is for controlled testing, not a claim that collision-aware portal routing is complete. To move a bot manually, assign a destination with `goto`; use `stop` to clear it. Enable `sm_rustbots_visualize_paths 1` to draw short-lived colored beams for up to four managed bots: green for walking, orange for jump-ups, blue for drops and white for the final goal leg. Enable `sm_rustbots_debug 1` to print one line per second with Rust's movement action, applied command, real velocity and measured displacement. Set it back to `0` to disable visualization. This is a read-only A* route preview; the private per-bot stuck-recovery blacklist is not currently exposed to the visualizer. To enable basic control-point seeking, run `sm_rustbots_capture_point 1`; set it to `0` to disable it. The ConVar defaults to `0`. Each bot moves toward the nearest unlocked `team_control_point` and stays there; this is intended first for single-point KOTH maps, not strategic multi-point selection. The goal is chosen automatically, so no `goto` command is needed. Manual `goto` and `stop` override objective seeking for that bot until the ConVar is toggled off and back on. While objective seeking is active, automatic random wandering is paused. To enable automatic random wandering instead, run `sm_rustbots_wander 1`; use `sm_rustbots_wander 0` to disable automatic retargeting. Wander selects only graph-reachable nav-area centres, uses the preferred 384–4096-unit distance band when possible, and retargets on arrival or after 12 seconds without horizontal movement. Manual `goto` and `stop` override auto-wander for the affected bot until the ConVar is toggled off and back on. Local collision-aware steering is enabled by default; `sm_rustbots_local_avoidance 0` disables the 64-unit hull sweeps for direct comparison, and `sm_rustbots_local_avoidance 1` restores them. The current locomotion pass supports ordinary walking, navmesh-hinted single jumps and local collision-aware steering, with one grounded jump retry before bidirectional blocked-portal avoidance and A* rerouting. It still does not climb ladders, crouch or use Scout double-jump. The remove command kicks only bots created by this plugin. Plugin unload and map end also clean up project-owned bots.
+The `path` command is diagnostic only. `sm_rustbots_navigation_v2` defaults to `1` (the Rust V2 portal follower); set it to `0` to restore the V1 fallback, or `1` to re-enable V2. V2 keeps the existing SourcePawn local hull-steering correction active. The V2 clearance-lane selector is not yet connected to live hull-sweep observations, so V2 is the preferred tested follower, but collision-aware portal-lane selection is not complete. To move a bot manually, assign a destination with `goto`; use `stop` to clear it. Enable `sm_rustbots_visualize_paths 1` to draw short-lived colored beams for up to four managed bots: green for walking, orange for jump-ups, blue for drops and white for the final goal leg. Enable `sm_rustbots_debug 1` to print one line per second with Rust's movement action, applied command, real velocity and measured displacement. Set it back to `0` to disable visualization. This is a read-only A* route preview; the private per-bot stuck-recovery blacklist is not currently exposed to the visualizer. To enable basic control-point seeking, run `sm_rustbots_capture_point 1`; set it to `0` to disable it. The ConVar defaults to `0`. Each bot moves toward the nearest unlocked `team_control_point` and stays there; this is intended first for single-point KOTH maps, not strategic multi-point selection. The goal is chosen automatically, so no `goto` command is needed. Manual `goto` and `stop` override objective seeking for that bot until the ConVar is toggled off and back on. While objective seeking is active, automatic random wandering is paused. To enable automatic random wandering instead, run `sm_rustbots_wander 1`; use `sm_rustbots_wander 0` to disable automatic retargeting. Wander selects only graph-reachable nav-area centres, uses the preferred 384–4096-unit distance band when possible, and retargets on arrival or after 12 seconds without horizontal movement. Manual `goto` and `stop` override auto-wander for the affected bot until the ConVar is toggled off and back on. Local collision-aware steering is enabled by default; `sm_rustbots_local_avoidance 0` disables the 64-unit hull sweeps for direct comparison, and `sm_rustbots_local_avoidance 1` restores them. The current locomotion pass supports ordinary walking, navmesh-hinted single jumps and local collision-aware steering, with one grounded jump retry before bidirectional blocked-portal avoidance and A* rerouting. It still does not climb ladders, crouch or use Scout double-jump. The remove command kicks only bots created by this plugin. Plugin unload and map end also clean up project-owned bots.
 
 ## Migration principles
 
@@ -356,8 +358,10 @@ The `path` command is diagnostic only. `sm_rustbots_navigation_v2` defaults to `
 | Live route visualization | 0.19.0 adds `sm_rustbots_visualize_paths` with green walk, orange jump and blue drop beams; SourcePawn compile passes with 1.13.0.7344; live TF2 verification pending |
 | Live movement diagnostics | 0.20.0 compares Rust commands with engine velocity/displacement; 0.21.0 adds explicit Rust zero-command reason codes; Windows/Linux CI validation pending |
 | Final destination projection into resolved nav-area footprint | Implemented in 0.22.0; Rust regression tests added; Windows/Linux CI and live Harvest validation pending |
-| Navigation V2 portal corridor and retryable recovery | Opt-in runtime switch added on `navigation-v2`; 74 Rust tests pass on Windows/Linux, native extension and ABI smoke build pass; live-tested on Harvest for balcony traversal, alternate routing through a doorway, recovery around a terrace handle and seven-bot movement to a shared destination; repeatability/crowding validation continues |
+| Navigation V2 portal corridor and retryable recovery | Default follower on `navigation-v2` (`sm_rustbots_navigation_v2 1`); 74 Rust tests pass on Windows/Linux, native extension and ABI smoke build pass; live-tested on Harvest for balcony traversal, alternate routing through a doorway, recovery around a terrace handle and seven-bot movement to a shared destination; repeatability/crowding validation continues |
 | Basic control-point seeking | Implemented as opt-in `sm_rustbots_capture_point` in SourcePawn; Windows CI SourcePawn compile passed in run #287; live KOTH/Harvest objective test pending |
+| Multi-bot locomotion variation and steering smoothing | Planned: stable per-bot portal-lane offsets, smooth heading/lateral transitions and curvature-aware acceleration; preserve portal-crossing geometry and collision-recovery priority |
+| Objective frontier selection | Planned: select currently capturable points first, then approach only the next locked point whose team prerequisites are already satisfied; do not skip earlier objectives |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
 
