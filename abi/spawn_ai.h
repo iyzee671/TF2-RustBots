@@ -167,6 +167,25 @@ enum SpawnAiActionFlags {
     SPAWN_AI_ACTION_SELECT_WEAPON = 1u << 3
 };
 
+/* SpawnAiAction.navigation_debug_reason: read-only Rust navigation diagnostic. */
+typedef enum SpawnAiNavigationDebugReason {
+    SPAWN_AI_DEBUG_NONE = 0,
+    SPAWN_AI_DEBUG_MOVING = 1,
+    SPAWN_AI_DEBUG_FAILED_LATCHED = 2,
+    SPAWN_AI_DEBUG_GOAL_AREA_NOT_FOUND = 3,
+    SPAWN_AI_DEBUG_CURRENT_AREA_NOT_FOUND = 4,
+    SPAWN_AI_DEBUG_INITIAL_ROUTE_FAILED = 5,
+    SPAWN_AI_DEBUG_REBUILD_ROUTE_FAILED = 6,
+    SPAWN_AI_DEBUG_STEERING_TARGET_REBUILD_FAILED = 7,
+    SPAWN_AI_DEBUG_STEERING_TARGET_MISSING = 8,
+    SPAWN_AI_DEBUG_GOAL_REACHED = 9,
+    SPAWN_AI_DEBUG_REACHED_HOLD = 10,
+    SPAWN_AI_DEBUG_TARGET_AT_POSITION = 11,
+    SPAWN_AI_DEBUG_STUCK_JUMP = 12,
+    SPAWN_AI_DEBUG_STUCK_REPLANNED = 13,
+    SPAWN_AI_DEBUG_NO_ALTERNATE_ROUTE = 14
+} SpawnAiNavigationDebugReason;
+
 typedef struct SpawnAiAction {
     uint32_t struct_size;
     uint32_t entity_index;
@@ -174,7 +193,7 @@ typedef struct SpawnAiAction {
     uint64_t buttons_mask;
     uint64_t buttons;
     int32_t weapon_definition_index;
-    uint32_t reserved;
+    uint32_t navigation_debug_reason;
     float forward_move;
     float side_move;
     float up_move;
