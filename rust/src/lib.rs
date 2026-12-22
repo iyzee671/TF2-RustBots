@@ -44,7 +44,8 @@ struct BotNavigationState {
     avoided_edges: Vec<(u32, u32)>,
     jump_attempted_transition: Option<(u32, u32)>,
     stuck_jump_attempts: u8,
-    last_progress_position: abi::SpawnAiVec3,
+    progress_transition: Option<(u32, u32)>,
+    best_progress_distance: f32,
     last_progress_time: f64,
     has_progress_sample: bool,
     failed: bool,
@@ -261,23 +262,26 @@ impl SpawnAiContext {
         };
 
         // A static navmesh can describe a portal as connected even when a
-        // prop physically blocks the direct approach. First try a grounded
-        // jump while continuing forward. Only after two unsuccessful jump
-        // pulses do we blacklist the directed edge and let A* find a detour.
-        if !state.has_progress_sample {
-            state.last_progress_position = player.origin;
+        // prop physically blocks the direct approach. Progress means getting
+        // closer to the active waypoint, not merely moving or jumping around
+        // nearby. This prevents shuffling against a handle from restarting the
+        // recovery timer indefinitely.
+        let active_transition = if state.next_area_index < state.route.len() {
+            Some((current_area_id, state.route[state.next_area_index]))
+        } else {
+            None
+        };
+        if !state.has_progress_sample || state.progress_transition != active_transition {
+            state.progress_transition = active_transition;
+            state.best_progress_distance = horizontal_distance;
             state.last_progress_time = game_time_seconds;
             state.has_progress_sample = true;
-        } else {
-            // Vertical bobbing from repeated jumps is not route progress. Track
-            // horizontal displacement so a bot cannot remain stuck forever by
-            // repeatedly rising and falling against an obstruction.
-            let moved_squared = horizontal_distance_squared(state.last_progress_position, player.origin);
-            if moved_squared >= BOT_NAV_PROGRESS_DISTANCE * BOT_NAV_PROGRESS_DISTANCE {
-                state.last_progress_position = player.origin;
-                state.last_progress_time = game_time_seconds;
-                state.stuck_jump_attempts = 0;
-            } else if game_time_seconds - state.last_progress_time >= BOT_NAV_STUCK_TIMEOUT_SECONDS {
+            state.stuck_jump_attempts = 0;
+        } else if horizontal_distance + BOT_NAV_PROGRESS_DISTANCE <= state.best_progress_distance {
+            state.best_progress_distance = horizontal_distance;
+            state.last_progress_time = game_time_seconds;
+            state.stuck_jump_attempts = 0;
+        } else if game_time_seconds - state.last_progress_time >= BOT_NAV_STUCK_TIMEOUT_SECONDS {
                 if state.stuck_jump_attempts < BOT_NAV_STUCK_JUMP_ATTEMPTS {
                     // If the bot is airborne, defer the attempt until a later
                     // grounded check. Resetting the timer avoids command-rate
@@ -297,12 +301,20 @@ impl SpawnAiContext {
                     let blocked_transition = (current_area_id, state.route[state.next_area_index]);
                     if !state.avoided_edges.contains(&blocked_transition) {
                         state.avoided_edges.push(blocked_transition);
-                        if rebuild_bot_route(graph, state, current_area_id) {
-                            state.last_progress_position = player.origin;
+                    }
+                    // A nav portal is one physical opening. Avoid it in both
+                    // directions so a later reverse trip does not retry the
+                    // same handle/window from the opposite side.
+                    let reverse_transition = (blocked_transition.1, blocked_transition.0);
+                    if !state.avoided_edges.contains(&reverse_transition) {
+                        state.avoided_edges.push(reverse_transition);
+                    }
+                    if rebuild_bot_route(graph, state, current_area_id) {
+                            state.progress_transition = None;
+                            state.best_progress_distance = horizontal_distance;
                             state.last_progress_time = game_time_seconds;
                             state.stuck_jump_attempts = 0;
                             return stopped_action(bot.entity_index);
-                        }
                     }
                     state.failed = true;
                     return stopped_action(bot.entity_index);
@@ -394,12 +406,6 @@ fn distance_squared(a: abi::SpawnAiVec3, b: abi::SpawnAiVec3) -> f32 {
     let dy = a.y - b.y;
     let dz = a.z - b.z;
     dx * dx + dy * dy + dz * dz
-}
-
-fn horizontal_distance_squared(a: abi::SpawnAiVec3, b: abi::SpawnAiVec3) -> f32 {
-    let dx = a.x - b.x;
-    let dy = a.y - b.y;
-    dx * dx + dy * dy
 }
 
 fn normalize_yaw(mut yaw: f32) -> f32 {
