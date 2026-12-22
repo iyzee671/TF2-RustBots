@@ -35,6 +35,31 @@ native bool TF2RustBots_SetBotGoal(int client, float goalX, float goalY, float g
 /** Clears a managed bot's destination; the next command tick stops movement. */
 native bool TF2RustBots_ClearBotGoal(int client);
 
+/**
+ * Chooses a random reachable nav-area centre and assigns it as the bot's goal.
+ * If no area falls in the preferred distance band, the native may select any
+ * other reachable area on the map.
+ *
+ * @param minDistance Preferred minimum horizontal distance from the bot.
+ * @param maxDistance Preferred maximum horizontal distance from the bot.
+ * @param randomSeed  Random seed supplied by the plugin.
+ * @param gameTime    Current SourceMod game time, used to initialize nav data.
+ * @param goalX       Receives the selected goal X coordinate.
+ * @param goalY       Receives the selected goal Y coordinate.
+ * @param goalZ       Receives the selected goal Z coordinate.
+ *
+ * @return True when a reachable nav-area centre was selected and assigned.
+ */
+native bool TF2RustBots_SetRandomBotGoal(
+    int client,
+    float minDistance,
+    float maxDistance,
+    int randomSeed,
+    float gameTime,
+    float &goalX,
+    float &goalY,
+    float &goalZ);
+
 #define TF2RB_ACTION_SET_VIEW_ANGLES (1 << 0)
 #define TF2RB_ACTION_SET_MOVEMENT (1 << 1)
 #define TF2RB_ACTION_SET_BUTTONS (1 << 2)
