@@ -36,7 +36,8 @@ public:
         uint32_t fromAreaId,
         uint32_t toAreaId,
         float *heightChange,
-        uint32_t *flags) const noexcept;
+        uint32_t *flags,
+        SpawnAiVec3 *portalCenter) const noexcept;
 
     SpawnAiStatus FindPathFromBot(
         int client,
