@@ -13,7 +13,9 @@ use abi::{
     STATUS_INVALID_DATA, STATUS_NO_NAVIGATION, STATUS_NO_PATH,
     STATUS_OK, STATUS_POSITION_NOT_ON_NAV, SPAWN_AI_BOT_ENABLED,
     SPAWN_AI_GOAL_NONE, SPAWN_AI_GOAL_POSITION, SPAWN_AI_PLAYER_ALIVE,
-    SPAWN_AI_ACTION_SET_MOVEMENT, SPAWN_AI_ACTION_SET_VIEW_ANGLES,
+    SPAWN_AI_PLAYER_GROUNDED, SPAWN_AI_NAV_JUMP,
+    SPAWN_AI_ACTION_SET_BUTTONS, SPAWN_AI_ACTION_SET_MOVEMENT,
+    SPAWN_AI_ACTION_SET_VIEW_ANGLES,
 };
 use core::mem::size_of;
 use navigation::NavGraph;
@@ -26,6 +28,8 @@ const BOT_NAV_MOVE_SPEED: f32 = 300.0;
 const BOT_NAV_GOAL_TOLERANCE: f32 = 36.0;
 const BOT_NAV_STUCK_TIMEOUT_SECONDS: f64 = 0.85;
 const BOT_NAV_PROGRESS_DISTANCE: f32 = 16.0;
+const BOT_NAV_JUMP_TRIGGER_DISTANCE: f32 = 64.0;
+const BOT_NAV_BUTTON_JUMP: u64 = 1 << 1;
 
 #[derive(Default)]
 struct BotNavigationState {
@@ -37,6 +41,7 @@ struct BotNavigationState {
     next_area_index: usize,
     last_current_area: Option<u32>,
     avoided_edges: Vec<(u32, u32)>,
+    jump_attempted_transition: Option<(u32, u32)>,
     last_progress_position: abi::SpawnAiVec3,
     last_progress_time: f64,
     has_progress_sample: bool,
@@ -149,6 +154,7 @@ impl SpawnAiContext {
             Some(route_index) => {
                 state.next_area_index = state.next_area_index.max(route_index + 1);
                 if state.last_current_area != Some(current_area_id) {
+                    state.jump_attempted_transition = None;
                     state.last_progress_position = player.origin;
                     state.last_progress_time = game_time_seconds;
                     state.has_progress_sample = true;
@@ -275,6 +281,35 @@ impl SpawnAiContext {
             y: normalize_yaw(yaw),
             z: player.eye_angles.z,
         };
+
+        // Navmesh jump areas are traversal hints. Pulse IN_JUMP once when the
+        // bot is grounded and close enough to the transition portal to carry
+        // the jump across it. A failed attempt is still handled by stuck
+        // recovery, which may choose another route.
+        if state.next_area_index < state.route.len() {
+            let next_area_id = state.route[state.next_area_index];
+            let transition = (current_area_id, next_area_id);
+            if graph.transition_requires_jump(current_area_id, next_area_id)
+                && state.jump_attempted_transition != Some(transition)
+                && player.flags & SPAWN_AI_PLAYER_GROUNDED != 0
+            {
+                if let Some(portal) =
+                    graph.transition_portal_center(current_area_id, next_area_id)
+                {
+                    let portal_dx = portal.x - player.origin.x;
+                    let portal_dy = portal.y - player.origin.y;
+                    let portal_distance = (portal_dx * portal_dx
+                        + portal_dy * portal_dy)
+                        .sqrt();
+                    if portal_distance <= BOT_NAV_JUMP_TRIGGER_DISTANCE {
+                        action.flags |= SPAWN_AI_ACTION_SET_BUTTONS;
+                        action.buttons_mask = BOT_NAV_BUTTON_JUMP;
+                        action.buttons = BOT_NAV_BUTTON_JUMP;
+                        state.jump_attempted_transition = Some(transition);
+                    }
+                }
+            }
+        }
         action
     }
 
@@ -355,6 +390,7 @@ fn rebuild_bot_route(
         navigation::PathSearchResult::Found(route) if !route.is_empty() => {
             state.route = route;
             state.next_area_index = 1;
+            state.jump_attempted_transition = None;
             state.failed = false;
             true
         }
@@ -846,6 +882,10 @@ mod tests {
     }
 
     fn navigation_test_context() -> SpawnAiContext {
+        navigation_test_context_with_jump_flags(0)
+    }
+
+    fn navigation_test_context_with_jump_flags(area_20_flags: u32) -> SpawnAiContext {
         let areas = [
             SpawnAiNavAreaSnapshot {
                 struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
@@ -860,7 +900,7 @@ mod tests {
             SpawnAiNavAreaSnapshot {
                 struct_size: size_of::<SpawnAiNavAreaSnapshot>() as u32,
                 area_id: 20,
-                flags: 0,
+                flags: area_20_flags,
                 first_connection: 1,
                 connection_count: 1,
                 center: abi::SpawnAiVec3 { x: 100.0, y: 0.0, z: 0.0 },
@@ -916,6 +956,33 @@ mod tests {
         assert!(action.forward_move > 0.0);
         assert_eq!(action.side_move, 0.0);
         assert!((action.view_angles.y).abs() < 0.001);
+    }
+
+    #[test]
+    fn bot_pulses_jump_once_for_a_jump_transition_when_grounded() {
+        let mut context =
+            navigation_test_context_with_jump_flags(SPAWN_AI_NAV_JUMP);
+        let bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        let mut player = navigation_test_player(0.0, 77);
+
+        // A bot that is not grounded waits rather than wasting the jump input.
+        let airborne = context.action_for_bot(&bot, Some(&player), 1.0);
+        assert_eq!(airborne.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+
+        player.flags |= SPAWN_AI_PLAYER_GROUNDED;
+        let jump = context.action_for_bot(&bot, Some(&player), 1.1);
+        assert_ne!(jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+        assert_eq!(jump.buttons_mask, BOT_NAV_BUTTON_JUMP);
+        assert_eq!(jump.buttons, BOT_NAV_BUTTON_JUMP);
+
+        // Remaining near the same portal does not cause the bot to hold or
+        // repeatedly pulse jump on every command tick.
+        let next_tick = context.action_for_bot(&bot, Some(&player), 1.2);
+        assert_eq!(next_tick.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+        assert_eq!(
+            context.bot_navigation.get(&2).unwrap().jump_attempted_transition,
+            Some((10, 20))
+        );
     }
 
     #[test]
