@@ -44,6 +44,7 @@ private:
         SpawnAiVec3 previousOrigin{};
         double previousSampleTime = 0.0;
         bool hasPreviousSample = false;
+        bool failureLogged = false;
     };
 
     static constexpr size_t kMaxTrackedClients = SPAWN_AI_MAX_PLAYERS + 1;
@@ -52,6 +53,7 @@ private:
     SourceMod::IGamePlayer *GetCurrentGamePlayer(int client) const noexcept;
     void ClearBotRegistration(int client) noexcept;
     void ClearAllBotRegistrations() noexcept;
+    void ReportSnapshotFailure(int client, const char *reason) noexcept;
 
     spawn_ai::CoreBridge core_;
     std::array<BotRegistration, kMaxTrackedClients> bots_{};
