@@ -57,7 +57,7 @@ The repository includes:
 
 A read-only native route query starts from a managed bot's current `IPlayerInfo` origin and accepts a world-space goal. Rust snaps both positions to the nearest cached axis-aligned nav-area footprint within a caller-supplied distance, then runs the existing bounded A* search. It returns an ordered list of nav-area IDs plus the resolved start and goal area IDs. A zero-bot world update synchronizes the current map graph before the query, so the admin command does not depend on the next bot command tick.
 
-The `sm_rustbots_path` command exposes this for diagnostics. It has a fixed 512-unit snap distance, an 8,192-expansion budget and a 512-area output buffer. It prints the route in the server console and **never modifies movement, buttons, view angles or bot commands**. This milestone verifies route queries independently of locomotion.
+The `sm_rustbots_path` command exposes this for diagnostics. It has a fixed 512-unit snap distance, an 8,192-expansion budget and a 512-area output buffer. It reports the route to the invoking console and **never modifies movement, buttons, view angles or bot commands**. This milestone verifies route queries independently of locomotion.
 
 The AI update still returns neutral actions with `flags == 0`. The command pipeline does not move, aim, fire or otherwise alter the bot's user command. Live navmesh extraction is already verified; live route-query testing is the remaining check for Stage 4C.
 
