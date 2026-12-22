@@ -12,8 +12,8 @@ public Plugin myinfo =
 {
     name = "TF2-RustBots",
     author = "iyzee671",
-    description = "Fake-client lifecycle and native Rust command-pipeline test",
-    version = "0.2.0",
+    description = "Native player-state extraction and Rust command-pipeline test",
+    version = "0.3.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -39,7 +39,7 @@ public void OnPluginStart()
         "Displays managed fake clients and Rust update counts.");
 
     PrintToServer(
-        "[TF2-RustBots] Stage 3 ready; ABI %d. Use sm_rustbots_add to create a test bot.",
+        "[TF2-RustBots] Stage 4A ready; ABI %d. Use sm_rustbots_add to create a test bot.",
         TF2RustBots_GetAbiVersion());
 }
 
@@ -222,29 +222,11 @@ public Action OnPlayerRunCmd(
         return Plugin_Continue;
     }
 
-    float origin[3];
-    float velocity[3];
-    float eyeAngles[3];
-
-    GetClientAbsOrigin(client, origin);
-    GetEntPropVector(client, Prop_Data, "m_vecVelocity", velocity);
-    GetClientEyeAngles(client, eyeAngles);
-
-    int health = GetClientHealth(client);
-    int maxHealth = HasEntProp(client, Prop_Data, "m_iMaxHealth")
-        ? GetEntProp(client, Prop_Data, "m_iMaxHealth")
-        : health;
-
-    int status = TF2RustBots_ProcessBotCommand(
+    // The extension reads the native IPlayerInfo snapshot. SourcePawn only
+    // supplies TF2's class ID plus the command's server tick/time context.
+    int status = TF2RustBots_TickBot(
         client,
-        origin,
-        velocity,
-        eyeAngles,
-        GetClientTeam(client),
         view_as<int>(TF2_GetPlayerClass(client)),
-        health,
-        maxHealth,
-        IsPlayerAlive(client),
         GetGameTickCount(),
         GetGameTime());
 
@@ -260,7 +242,7 @@ public Action OnPlayerRunCmd(
         g_LastReportedStatus[client] = 0;
     }
 
-    // Stage 3 intentionally leaves buttons, movement and view angles untouched.
+    // Stage 4A intentionally leaves buttons, movement and view angles untouched.
     return Plugin_Continue;
 }
 
