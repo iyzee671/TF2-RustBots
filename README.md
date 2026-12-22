@@ -155,7 +155,7 @@ execution, using the previous SPawn implementation as the behavioural
 reference. The current main-branch navigator remains the active runtime
 implementation until V2 passes live TF2 movement tests.
 
-The first V2 slice adds:
+The current V2 slices add:
 
 - An explicit directional portal sequence derived from an A* area route.
 - Portal approach points projected onto the closest point of the safe opening,
@@ -167,14 +167,25 @@ The first V2 slice adds:
   cursor.
 - A destination-area confirmation fallback for portals with no usable XY
   direction.
-- Rust tests for portal approach, crossing, outside-aperture movement,
-  overlapping floors, vertical portals and corridor validation.
+- Progress measurement against the active portal's approach target. A sample
+  counts as progress only after at least 16 units of distance reduction; one
+  0.9-second window reports a stall, and two consecutive failed windows are
+  required before recovery is requested.
+- A recoverable stuck policy: one jump attempt when the bot is grounded and
+  the transition permits it, followed by an eight-second temporary avoidance
+  lease for the active directed portal. When the lease expires, the original
+  route can be retried. Changing portals resets the recovery state.
+- Rust tests for portal approach/crossing, outside-aperture movement,
+  overlapping floors, vertical portals, progress thresholds, clock resets,
+  grounded jump recovery, drop-down handling and temporary-avoidance expiry.
 
-This is deliberately not wired into live bot movement yet. It does not change
-the C ABI, SourceMod command path, C++ engine bridge, or current route follower.
-The next steps are to add V2's progress tracking and non-permanent recovery,
-then connect it behind a testable runtime switch. Collision-aware movement,
-objective behaviour and combat remain separate follow-up ports from SPawn.
+The progress tracker and recovery controller are engine-independent policy
+components only. They are not yet connected to live bot movement or the
+current A* implementation; the runtime follower remains unchanged. This work
+does not change the C ABI, SourceMod command path, or C++ engine bridge. The
+next steps are collision-aware portal traversal and integration behind a
+testable runtime switch. Objective behaviour and combat remain separate
+follow-up ports from SPawn.
 
 The branch also fixes the existing `sm_rustbots_path` edge diagnostic's float
 format string: SourcePawn's formatter does not accept the previous `%+`
