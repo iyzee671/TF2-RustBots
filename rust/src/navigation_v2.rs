@@ -14,7 +14,7 @@ const DROP_VERTICAL_ALLOWANCE: f32 = 48.0;
 const TARGET_CROSSING_OFFSET: f32 = 32.0;
 const VECTOR_EPSILON: f32 = 0.001;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct RoutePortal {
     pub(crate) from_area_id: u32,
     pub(crate) to_area_id: u32,
@@ -135,7 +135,7 @@ impl RoutePortal {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct RouteCorridor {
     pub(crate) area_ids: Vec<u32>,
     pub(crate) portals: Vec<RoutePortal>,
@@ -162,7 +162,7 @@ impl RouteCorridor {
 /// Stateful route cursor. It does not infer progress from nearest-area
 /// snapping: ordinary transitions advance through portal-plane crossing.
 /// Degenerate vertical portals require explicit destination-area confirmation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct PortalFollower {
     corridor: RouteCorridor,
     next_portal: usize,
