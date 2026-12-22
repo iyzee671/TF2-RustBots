@@ -112,7 +112,7 @@ Version 0.15.0 adds local collision checks after Rust produces its navmesh headi
 
 When the direct heading is blocked, the plugin samples headings at ±5, ±10, ±20, ±30, ±45 and ±60 degrees. It selects a sufficiently clear direction, preferring higher clearance and then a smaller turn, and reduces forward speed during the local detour. If no sampled heading is clear, it stops forward input for that command rather than repeatedly pushing into the obstruction; the existing Rust stuck recovery remains the fallback. `sm_rustbots_local_avoidance` defaults to `1` and can be set to `0` to compare behavior without the local steering layer.
 
-The Rust funnel now insets portal centre-line boundaries by 28 units, approximately the Scout hull half-width plus a small margin. Narrow portals collapse to a centre target instead of encouraging the bot to scrape the jamb. The extractor also preserves `NAV_MESH_NO_JUMP`, `NAV_MESH_STAIRS`, `NAV_MESH_AVOID` and `NAV_MESH_PRECISE`: stairs/no-jump annotations suppress inferred jump pulses, avoid areas receive a four-times A* traversal cost and are not selected as random destinations, and precise areas stop corridor smoothing at their portal. Rust tests cover narrow-doorway geometry and these movement annotations; local SourcePawn compilation and live Harvest validation around spawn exits, displacement lips and smooth clip-brush rocks are still required.
+The Rust funnel now insets portal centre-line boundaries by 28 units, approximately the Scout hull half-width plus a small margin. Narrow portals collapse to a centre target instead of encouraging the bot to scrape the jamb. The extractor also preserves `NAV_MESH_NO_JUMP`, `NAV_MESH_STAIRS`, `NAV_MESH_AVOID` and `NAV_MESH_PRECISE`: stairs/no-jump annotations suppress inferred jump pulses, avoid areas receive a four-times A* traversal cost and are not selected as random destinations, and precise areas stop corridor smoothing at their portal. Rust tests cover narrow-doorway geometry and these movement annotations; Windows and Linux Rust/C++ tests, extension builds and ABI smoke tests pass. Local SourcePawn compilation and live Harvest validation around spawn exits, displacement lips and smooth clip-brush rocks are still required.
 
 ## SourceMod extension API compatibility
 
@@ -220,8 +220,8 @@ The `path` command is diagnostic only. To move a bot manually, assign a destinat
 | Automatic random navmesh wandering | Implemented in SourcePawn as opt-in `sm_rustbots_wander`; local plugin compilation and live TF2 verification pending |
 | Curved-corridor steering and stair route stability | Implemented in 0.13.0; funnel, stacked-floor, stair-anchor and vertical-portal regression tests pass on Windows and Linux CI; live Harvest verification pending |
 | TF2 OBSTACLE / obstacle-top area handling | Implemented in 0.14.0; Rust regression tests added; Windows and Linux CI passed; live Harvest validation pending |
-| TF2 NO_JUMP / STAIRS / AVOID / PRECISE area semantics | Extracted in 0.15.0; Rust route-cost and traversal tests added; CI pending |
-| Physical obstacle avoidance / trace-based steering | Implemented in 0.15.0 as throttled local hull steering; live validation pending |
+| TF2 NO_JUMP / STAIRS / AVOID / PRECISE area semantics | Extracted in 0.15.0; Rust route-cost and traversal tests pass on Windows and Linux CI; live map verification pending |
+| Physical obstacle avoidance / trace-based steering | Implemented in 0.15.0 with TF2-native hull bounds and ground-following traces; C++/Rust Windows and Linux CI pass; SourcePawn compile and live validation pending |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
 
