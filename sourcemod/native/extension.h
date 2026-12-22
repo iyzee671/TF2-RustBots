@@ -5,19 +5,61 @@
 
 #include "spawn_ai/core_bridge.hpp"
 
-class TF2RustBotsExtension final : public SDKExtension {
+#include <array>
+#include <cstdint>
+
+class TF2RustBotsExtension final : public SDKExtension,
+                                   private SourceMod::IClientListener {
 public:
     bool SDK_OnLoad(char *error, size_t maxlength, bool late) override;
     void SDK_OnUnload() override;
     void SDK_OnAllLoaded() override;
     bool QueryRunning(char *error, size_t maxlength) override;
 
+    void OnClientDisconnecting(int client) override;
+    void OnCoreMapStart(edict_t *edictList, int edictCount, int clientMax) override;
+    void OnCoreMapEnd() override;
+
     bool IsCoreReady() const noexcept {
         return core_.IsReady();
     }
 
+    bool RegisterBot(int client) noexcept;
+    bool UnregisterBot(int client) noexcept;
+    bool IsBotRegistered(int client) const noexcept;
+    uint32_t GetBotUpdateCount(int client) const noexcept;
+
+    SpawnAiStatus ProcessBotCommand(
+        int client,
+        const SpawnAiVec3 &origin,
+        const SpawnAiVec3 &velocity,
+        const SpawnAiVec3 &eyeAngles,
+        int team,
+        int classId,
+        int health,
+        int maxHealth,
+        bool alive,
+        uint64_t serverTick,
+        double gameTimeSeconds) noexcept;
+
 private:
+    struct BotRegistration {
+        bool registered = false;
+        int userId = 0;
+        unsigned int serial = 0;
+        uint32_t updateCount = 0;
+    };
+
+    static constexpr size_t kMaxTrackedClients = SPAWN_AI_MAX_PLAYERS + 1;
+
+    bool IsValidClientIndex(int client) const noexcept;
+    SourceMod::IGamePlayer *GetCurrentGamePlayer(int client) const noexcept;
+    void ClearBotRegistration(int client) noexcept;
+    void ClearAllBotRegistrations() noexcept;
+
     spawn_ai::CoreBridge core_;
+    std::array<BotRegistration, kMaxTrackedClients> bots_{};
+    uint32_t mapGeneration_ = 1;
 };
 
 extern TF2RustBotsExtension g_TF2RustBots;

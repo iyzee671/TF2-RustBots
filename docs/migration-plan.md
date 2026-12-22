@@ -13,29 +13,36 @@
 Exit criterion met: the linked C++ harness creates the Rust context, performs a
 neutral update, validates output and destroys the context.
 
-## Stage 2 — SourceMod extension bootstrap (implemented; server test pending)
+## Stage 2 — SourceMod extension bootstrap (runtime verified)
 
-- [x] Build a C++ extension from AlliedModders' official SourceMod SDK support
-  source and public headers.
+- [x] Build a C++ extension from AlliedModders' SourceMod SDK support source and public headers.
+- [x] Pin the build to SourceMod extension API 8 for compatibility with the tested runtime.
 - [x] Link the Rust static library and C++ ownership bridge into the extension.
-- [x] Initialize and shut down the Rust context through the SourceMod extension
-  lifecycle.
+- [x] Initialize and shut down the Rust context through the SourceMod extension lifecycle.
 - [x] Register minimal readiness and ABI-version natives for SourcePawn.
 - [x] Add a SourcePawn include and a small native smoke-test plugin.
-- [x] Compile the extension in Windows and Linux CI.
-- [ ] Verify extension load/unload, map change and clean shutdown on a live TF2
-  server.
+- [x] Compile on Windows and Linux CI.
+- [x] Load the extension and the status plugin in a TF2 Windows x64 listen server.
 
-Exit criterion: CI proves that the native extension and Rust library link
-successfully on both platforms. Runtime integration must still be checked on
-the target TF2 server before starting fake-client work.
+Exit criterion met: the extension loads in the user's TF2 listen server and the
+SourcePawn status plugin is no longer failed.
 
-## Stage 3 — fake-client lifecycle and command pipeline
+## Stage 3 — fake-client lifecycle and command pipeline (implemented; live test pending)
 
-- Create/remove fake clients through the established TF2 command path.
-- Capture one player snapshot and return a neutral action.
-- Apply no movement until an explicit action flag is returned.
-- Verify respawn, team/class selection, disconnect cleanup and map transitions.
+- [x] Add administrator commands to create, inspect and remove managed fake clients.
+- [x] Create fake clients through SourceMod's CreateFakeClient and initialize team/class on the next frame.
+- [x] Register fake clients in C++ using userid and connection-serial identity.
+- [x] Clear registrations on disconnect and map lifecycle callbacks.
+- [x] Capture origin, velocity, eye angles, team, class and health in OnPlayerRunCmd.
+- [x] Pass a bounded per-bot snapshot through C++ to Rust on the game thread.
+- [x] Validate the returned action and keep command input unchanged while action flags are zero.
+- [x] Kick only project-owned bots on plugin unload/map end.
+- [ ] Verify create, team/class selection, respawn, status update count and removal on the user's TF2 listen server.
+- [ ] Verify disconnect and map-transition cleanup in live gameplay.
+
+Stage 3 deliberately produces no movement. Its exit criterion is a stable
+create/register/snapshot/update/unregister lifecycle with no unintended command
+changes. Real action application is a later milestone.
 
 ## Stage 4 — navmesh extraction and Rust pathfinding
 
