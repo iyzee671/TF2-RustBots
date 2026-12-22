@@ -197,14 +197,18 @@ cell_t Native_TickBot(
     cell_t *sideMoveCell = nullptr;
     cell_t *upMoveCell = nullptr;
     cell_t *yawCell = nullptr;
+    cell_t *buttonMaskCell = nullptr;
+    cell_t *buttonValuesCell = nullptr;
     cell_t *actionFlagsCell = nullptr;
 
     if (context == nullptr
-        || context->LocalToPhysAddr(params[5], &forwardMoveCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[6], &sideMoveCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[7], &upMoveCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[8], &yawCell) != SP_ERROR_NONE
-        || context->LocalToPhysAddr(params[9], &actionFlagsCell) != SP_ERROR_NONE) {
+        || context->LocalToPhysAddr(params[6], &forwardMoveCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[7], &sideMoveCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[8], &upMoveCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[9], &yawCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[10], &buttonMaskCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[11], &buttonValuesCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[12], &actionFlagsCell) != SP_ERROR_NONE) {
         return SPAWN_AI_STATUS_INVALID_ARGUMENT;
     }
 
@@ -212,14 +216,17 @@ cell_t Native_TickBot(
     *sideMoveCell = sp_ftoc(0.0f);
     *upMoveCell = sp_ftoc(0.0f);
     *yawCell = sp_ftoc(0.0f);
+    *buttonMaskCell = 0;
+    *buttonValuesCell = 0;
     *actionFlagsCell = 0;
 
     SpawnAiAction action{};
     const SpawnAiStatus status = g_TF2RustBots.ProcessBotCommand(
         params[1],
         params[2],
-        static_cast<uint64_t>(static_cast<uint32_t>(params[3])),
-        static_cast<double>(sp_ctof(params[4])),
+        params[3] != 0,
+        static_cast<uint64_t>(static_cast<uint32_t>(params[4])),
+        static_cast<double>(sp_ctof(params[5])),
         &action);
 
     if (status == SPAWN_AI_STATUS_OK) {
@@ -227,6 +234,10 @@ cell_t Native_TickBot(
         *sideMoveCell = sp_ftoc(action.side_move);
         *upMoveCell = sp_ftoc(action.up_move);
         *yawCell = sp_ftoc(action.view_angles.y);
+        if ((action.flags & SPAWN_AI_ACTION_SET_BUTTONS) != 0) {
+            *buttonMaskCell = static_cast<cell_t>(action.buttons_mask);
+            *buttonValuesCell = static_cast<cell_t>(action.buttons);
+        }
         *actionFlagsCell = static_cast<cell_t>(action.flags);
     }
     return static_cast<cell_t>(status);
@@ -871,6 +882,7 @@ SpawnAiStatus TF2RustBotsExtension::FindPathFromBot(
 SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
     const int client,
     const int classId,
+    const bool isGrounded,
     const uint64_t serverTick,
     const double gameTimeSeconds,
     SpawnAiAction *actionOut) noexcept {
@@ -986,6 +998,9 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
     if (alive) {
         player.flags |= SPAWN_AI_PLAYER_ALIVE;
     }
+    if (isGrounded) {
+        player.flags |= SPAWN_AI_PLAYER_GROUNDED;
+    }
     player.health = health;
     player.max_health = maxHealth;
     player.origin = origin;
@@ -1038,7 +1053,9 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
     }
 
     constexpr uint32_t kSupportedActionFlags =
-        SPAWN_AI_ACTION_SET_VIEW_ANGLES | SPAWN_AI_ACTION_SET_MOVEMENT;
+        SPAWN_AI_ACTION_SET_VIEW_ANGLES
+        | SPAWN_AI_ACTION_SET_MOVEMENT
+        | SPAWN_AI_ACTION_SET_BUTTONS;
     if (actionCount != 1
         || action.entity_index != static_cast<uint32_t>(client)
         || (action.flags & ~kSupportedActionFlags) != 0
@@ -1047,7 +1064,10 @@ SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
         || !std::isfinite(action.up_move)
         || !std::isfinite(action.view_angles.x)
         || !std::isfinite(action.view_angles.y)
-        || !std::isfinite(action.view_angles.z)) {
+        || !std::isfinite(action.view_angles.z)
+        || ((action.flags & SPAWN_AI_ACTION_SET_BUTTONS) != 0
+            && ((action.buttons_mask & ~uint64_t{0xFFFFFFFFu}) != 0
+                || (action.buttons & ~action.buttons_mask) != 0))) {
         ReportSnapshotFailure(client, "Rust returned an invalid navigation action");
         return SPAWN_AI_STATUS_INVALID_DATA;
     }
