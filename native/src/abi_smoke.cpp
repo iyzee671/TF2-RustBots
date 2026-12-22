@@ -1,5 +1,6 @@
 #include "spawn_ai/core_bridge.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 
@@ -39,6 +40,20 @@ int main() {
     world.server_tick = 1;
     world.map_generation = 1;
     world.game_time_seconds = 0.0;
+
+    SpawnAiPlayerSnapshot player{};
+    player.struct_size = static_cast<std::uint32_t>(sizeof(player));
+    player.entity_index = 1;
+    player.user_id = 1;
+    player.team = 2;
+    player.class_id = 1;
+    player.flags = SPAWN_AI_PLAYER_ALIVE | SPAWN_AI_PLAYER_FAKE_CLIENT;
+    player.health = 125;
+    player.max_health = 125;
+    player.origin = SpawnAiVec3{2.0f, 0.0f, 0.0f};
+    player.eye_angles = SpawnAiVec3{0.0f, 0.0f, 0.0f};
+    world.players = &player;
+    world.player_count = 1;
     world.nav_areas = areas;
     world.nav_area_count = 3;
     world.nav_connections = connections;
@@ -50,6 +65,8 @@ int main() {
     bot.team = 2;
     bot.class_id = 1;
     bot.flags = SPAWN_AI_BOT_ENABLED;
+    bot.goal_kind = SPAWN_AI_GOAL_POSITION;
+    bot.goal_position = SpawnAiVec3{126.0f, 0.0f, 0.0f};
 
     SpawnAiFrameInput input{};
     input.struct_size = static_cast<std::uint32_t>(sizeof(input));
@@ -66,8 +83,16 @@ int main() {
         std::cerr << "spawn_ai_update failed with status " << static_cast<int>(status) << '\n';
         return 2;
     }
-    if (action_count != 1 || action.entity_index != bot.entity_index || action.flags != 0) {
-        std::cerr << "Unexpected neutral action buffer contents\n";
+    const std::uint32_t expected_action_flags =
+        SPAWN_AI_ACTION_SET_VIEW_ANGLES | SPAWN_AI_ACTION_SET_MOVEMENT;
+    if (action_count != 1
+        || action.entity_index != bot.entity_index
+        || action.flags != expected_action_flags
+        || action.forward_move <= 0.0f
+        || action.side_move != 0.0f
+        || action.up_move != 0.0f
+        || std::abs(action.view_angles.y) > 0.001f) {
+        std::cerr << "Rust did not return the expected first route-following action\n";
         return 3;
     }
 
