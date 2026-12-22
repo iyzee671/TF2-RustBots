@@ -1264,6 +1264,36 @@ mod tests {
         assert!((alternate.view_angles.y - 90.0).abs() < 0.001);
     }
 
+    #[test]
+    fn lateral_shuffling_toward_a_blocked_handle_does_not_reset_recovery() {
+        let mut context = navigation_detour_context();
+        let bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        let mut player = navigation_test_player(0.0, 77);
+        player.flags |= SPAWN_AI_PLAYER_GROUNDED;
+
+        let initial = context.action_for_bot(&bot, Some(&player), 1.0);
+        assert!(initial.forward_move > 0.0);
+
+        // These positions move laterally by more than the old 16-unit
+        // displacement threshold, but they do not get closer to the portal.
+        player.origin.y = 24.0;
+        let first_jump = context.action_for_bot(&bot, Some(&player), 1.9);
+        assert_ne!(first_jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 1);
+
+        player.origin.y = -24.0;
+        let second_jump = context.action_for_bot(&bot, Some(&player), 2.8);
+        assert_ne!(second_jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 2);
+
+        player.origin.y = 24.0;
+        let reroute = context.action_for_bot(&bot, Some(&player), 3.7);
+        assert_eq!(reroute.forward_move, 0.0);
+        let state = context.bot_navigation.get(&2).unwrap();
+        assert_eq!(state.avoided_edges, vec![(10, 20), (20, 10)]);
+        assert_eq!(state.route, vec![10, 30, 20]);
+    }
+
     fn navigation_vertical_snap_detour_context() -> SpawnAiContext {
         let areas = [
             SpawnAiNavAreaSnapshot {
