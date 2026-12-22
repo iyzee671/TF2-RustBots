@@ -694,6 +694,7 @@ void TF2RustBotsExtension::ShutdownNavMeshAccess() noexcept {
 void TF2RustBotsExtension::ClearNavigationSnapshot() noexcept {
     navAreasSnapshot_.clear();
     navConnectionsSnapshot_.clear();
+    navConnectionHeightChanges_.clear();
     navSnapshotGeneration_ = 0;
     nextNavSnapshotAttemptTime_ = 0.0;
     navSnapshotReady_ = false;
