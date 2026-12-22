@@ -504,8 +504,8 @@ public Action OnPlayerRunCmd(
         g_LastReportedStatus[client] = 0;
     }
 
-    // Stage 4E applies Rust movement, yaw and explicit button-mask actions.
-    // Movement, jump recovery and auto-wander goals are applied through the same command path; combat remains off.
+    // Rust applies movement, yaw and one-command jump pulses. Auto-wander only
+    // changes the assigned navmesh goal; combat remains off.
     return Plugin_Continue;
 }
 
@@ -649,7 +649,6 @@ public Action Timer_AutoWander(Handle timer)
         if (dx * dx + dy * dy <= TF2RB_WANDER_REACHED_DISTANCE * TF2RB_WANDER_REACHED_DISTANCE
             && FloatAbs(dz) <= 128.0)
         {
-            g_WanderGoalActive[client] = false;
             AssignRandomWanderGoal(client);
             continue;
         }
@@ -670,7 +669,6 @@ public Action Timer_AutoWander(Handle timer)
             // timeout is a final safety net so auto-wandering does not remain
             // latched to a destination after navigation has exhausted its
             // alternatives.
-            g_WanderGoalActive[client] = false;
             AssignRandomWanderGoal(client);
         }
     }
