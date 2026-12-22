@@ -76,7 +76,7 @@ Compile both plugins from sourcemod/scripting/ with SourceMod's
 spcomp.exe and the local sourcemod/scripting/include directory:
 
 - tf2_rustbots_status.sp — minimal extension/Rust ABI status check.
-- tf2_rustbots.sp — Stage 3 fake-client lifecycle and command pipeline.
+- tf2_rustbots.sp — Stage 4A fake-client lifecycle and native snapshot pipeline.
 
 The tf2_rustbots.inc include declares the extension dependency and native
 interfaces. Place the compiled .smx files under
