@@ -129,7 +129,9 @@ typedef struct SpawnAiWorldSnapshot {
 enum SpawnAiBotIntentFlags {
     SPAWN_AI_BOT_ENABLED = 1u << 0,
     SPAWN_AI_BOT_COMBAT_ACTIVE = 1u << 1,
-    SPAWN_AI_BOT_HOLD_POSITION = 1u << 2
+    SPAWN_AI_BOT_HOLD_POSITION = 1u << 2,
+    /* Opt in to the experimental portal-based Navigation V2 follower. */
+    SPAWN_AI_BOT_NAVIGATION_V2 = 1u << 3
 };
 
 typedef enum SpawnAiGoalKind {
