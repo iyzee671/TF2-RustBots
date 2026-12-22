@@ -542,6 +542,13 @@ impl NavGraph {
         let from = &self.nodes[from_index];
         let to = self.nodes.get(edge.to)?;
 
+        let horizontal_dx = to.center.x - from.center.x;
+        let horizontal_dy = to.center.y - from.center.y;
+        if horizontal_dx * horizontal_dx + horizontal_dy * horizontal_dy <= 1.0 {
+            let point = edge.portal_center;
+            return Some((point, point));
+        }
+
         let from_min_x = from.center.x - from.half_width;
         let from_max_x = from.center.x + from.half_width;
         let from_min_y = from.center.y - from.half_depth;
