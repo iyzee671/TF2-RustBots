@@ -5,6 +5,9 @@ set(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 set(SOURCEMOD_SDK "" CACHE PATH
     "Path to an AlliedModders SourceMod source checkout (with submodules)")
 
+set(HL2SDK_TF2 "" CACHE PATH
+    "Path to the AlliedModders HL2SDK TF2 checkout (tf2 branch)")
+
 add_library(spawn_ai_native_bridge STATIC
     src/core_bridge.cpp
     src/abi_layout_check.cpp
@@ -87,6 +90,18 @@ if (CARGO_EXECUTABLE)
             "${SOURCEMOD_SDK}/sourcepawn/include/sp_vm_api.h"
             "${SOURCEMOD_SDK}/public/amtl/amtl/am-string.h"
         )
+        if (NOT HL2SDK_TF2)
+            message(FATAL_ERROR
+                "HL2SDK_TF2 is required for native TF2 player-state extraction. "
+                "Set it to an AlliedModders hl2sdk checkout on the tf2 branch.")
+        endif()
+        get_filename_component(HL2SDK_TF2 "${HL2SDK_TF2}" ABSOLUTE)
+
+        list(APPEND SOURCEMOD_REQUIRED_FILES
+            "${HL2SDK_TF2}/public/game/server/iplayerinfo.h"
+            "${HL2SDK_TF2}/public/mathlib/vector.h"
+        )
+
         foreach(REQUIRED_FILE IN LISTS SOURCEMOD_REQUIRED_FILES)
             if (NOT EXISTS "${REQUIRED_FILE}")
                 message(FATAL_ERROR
@@ -116,6 +131,7 @@ if (CARGO_EXECUTABLE)
             "${SOURCEMOD_SDK}/sourcepawn/include"
             "${SOURCEMOD_SDK}/public/amtl"
             "${SOURCEMOD_SDK}/public/amtl/amtl"
+            "${HL2SDK_TF2}/public"
         )
         target_compile_features(tf2_rustbots_extension PRIVATE cxx_std_17)
         target_compile_definitions(tf2_rustbots_extension PRIVATE
