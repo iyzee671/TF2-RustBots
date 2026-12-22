@@ -440,6 +440,14 @@ public Action OnPlayerRunCmd(
             commandMove[2] = upMove;
         }
     }
+    else
+    {
+        // Fail closed: never let a stale movement command continue after a
+        // failed AI update for a managed bot.
+        commandMove[0] = 0.0;
+        commandMove[1] = 0.0;
+        commandMove[2] = 0.0;
+    }
 
     if (status != 0 && g_LastReportedStatus[client] != status)
     {
