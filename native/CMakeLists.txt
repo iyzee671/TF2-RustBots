@@ -105,8 +105,8 @@ if (CARGO_EXECUTABLE)
         foreach(REQUIRED_FILE IN LISTS SOURCEMOD_REQUIRED_FILES)
             if (NOT EXISTS "${REQUIRED_FILE}")
                 message(FATAL_ERROR
-                    "Incomplete SourceMod SDK checkout: missing ${REQUIRED_FILE}. "
-                    "Clone alliedmodders/sourcemod with --recurse-submodules."
+                    "Incomplete native SDK checkout: missing ${REQUIRED_FILE}. "
+                    "Check both the SourceMod SDK and TF2 HL2SDK paths."
                 )
             endif()
         endforeach()
