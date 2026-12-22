@@ -29,6 +29,15 @@ native bool TF2RustBots_IsBotRegistered(int client);
 /** Returns the number of successful Rust command-pipeline updates for this bot. */
 native int TF2RustBots_GetBotUpdateCount(int client);
 
+/** Sets or replaces a managed bot's world-space movement destination. */
+native bool TF2RustBots_SetBotGoal(int client, float goalX, float goalY, float goalZ);
+
+/** Clears a managed bot's destination; the next command tick stops movement. */
+native bool TF2RustBots_ClearBotGoal(int client);
+
+#define TF2RB_ACTION_SET_VIEW_ANGLES (1 << 0)
+#define TF2RB_ACTION_SET_MOVEMENT (1 << 1)
+
 /**
  * Collects the native player state and submits one immutable snapshot to Rust.
  *
@@ -37,8 +46,14 @@ native int TF2RustBots_GetBotUpdateCount(int client);
  * from successive native origin samples. SourcePawn supplies the TF2-specific
  * player class plus the current server tick and game time.
  *
- * The current Rust core returns neutral actions; this native does not modify
- * the OnPlayerRunCmd command.
+ * Rust returns a movement/view action through the output references. SourcePawn
+ * applies only the action fields marked in actionFlags.
+ *
+ * @param forwardMove Receives forward movement when SET_MOVEMENT is set.
+ * @param sideMove Receives side movement when SET_MOVEMENT is set.
+ * @param upMove Receives vertical movement when SET_MOVEMENT is set.
+ * @param desiredYaw Receives view yaw when SET_VIEW_ANGLES is set.
+ * @param actionFlags Receives SpawnAiAction.flags.
  *
  * @return SpawnAiStatus numeric value (0 means success).
  */
@@ -46,7 +61,12 @@ native int TF2RustBots_TickBot(
     int client,
     int classId,
     int serverTick,
-    float gameTime);
+    float gameTime,
+    float &forwardMove,
+    float &sideMove,
+    float &upMove,
+    float &desiredYaw,
+    int &actionFlags);
 
 /**
  * Finds a route from a managed bot's current origin to a world-space goal.
