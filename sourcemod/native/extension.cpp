@@ -253,6 +253,37 @@ cell_t Native_FindPathFromBot(
     }
 }
 
+cell_t Native_SetRandomBotGoal(
+    SourcePawn::IPluginContext *context,
+    const cell_t *params) {
+    cell_t *goalXCell = nullptr;
+    cell_t *goalYCell = nullptr;
+    cell_t *goalZCell = nullptr;
+    if (context == nullptr
+        || context->LocalToPhysAddr(params[6], &goalXCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[7], &goalYCell) != SP_ERROR_NONE
+        || context->LocalToPhysAddr(params[8], &goalZCell) != SP_ERROR_NONE) {
+        return 0;
+    }
+
+    SpawnAiVec3 goal{};
+    const SpawnAiStatus status = g_TF2RustBots.SetRandomBotGoal(
+        params[1],
+        sp_ctof(params[2]),
+        sp_ctof(params[3]),
+        static_cast<uint64_t>(static_cast<uint32_t>(params[4])),
+        static_cast<double>(sp_ctof(params[5])),
+        &goal);
+    if (status != SPAWN_AI_STATUS_OK) {
+        return 0;
+    }
+
+    *goalXCell = sp_ftoc(goal.x);
+    *goalYCell = sp_ftoc(goal.y);
+    *goalZCell = sp_ftoc(goal.z);
+    return 1;
+}
+
 cell_t Native_SetBotGoal(
     SourcePawn::IPluginContext *,
     const cell_t *params) {
@@ -331,6 +362,7 @@ const sp_nativeinfo_t g_Natives[] = {
     {"TF2RustBots_IsBotRegistered", Native_IsBotRegistered},
     {"TF2RustBots_GetBotUpdateCount", Native_GetBotUpdateCount},
     {"TF2RustBots_SetBotGoal", Native_SetBotGoal},
+    {"TF2RustBots_SetRandomBotGoal", Native_SetRandomBotGoal},
     {"TF2RustBots_ClearBotGoal", Native_ClearBotGoal},
     {"TF2RustBots_TickBot", Native_TickBot},
     {"TF2RustBots_FindPathFromBot", Native_FindPathFromBot},
@@ -966,6 +998,101 @@ SpawnAiStatus TF2RustBotsExtension::FindPathFromBot(
         pathCount,
         startAreaId,
         goalAreaId);
+}
+
+SpawnAiStatus TF2RustBotsExtension::SetRandomBotGoal(
+    const int client,
+    const float minDistance,
+    const float maxDistance,
+    const uint64_t randomSeed,
+    const double gameTimeSeconds,
+    SpawnAiVec3 *goalPosition) noexcept {
+    if (!IsBotRegistered(client)
+        || goalPosition == nullptr
+        || !std::isfinite(minDistance)
+        || !std::isfinite(maxDistance)
+        || !std::isfinite(gameTimeSeconds)) {
+        return SPAWN_AI_STATUS_INVALID_ARGUMENT;
+    }
+    *goalPosition = SpawnAiVec3{};
+
+    if (!EnsureNavigationSnapshot(gameTimeSeconds)
+        || !navSnapshotReady_
+        || navSnapshotGeneration_ != mapGeneration_) {
+        return SPAWN_AI_STATUS_NO_NAVIGATION;
+    }
+
+    SourceMod::IGamePlayer *gamePlayer = GetCurrentGamePlayer(client);
+    if (gamePlayer == nullptr
+        || !gamePlayer->IsConnected()
+        || !gamePlayer->IsInGame()
+        || !gamePlayer->IsFakeClient()) {
+        return SPAWN_AI_STATUS_INVALID_ARGUMENT;
+    }
+
+    IPlayerInfo *playerInfo = gamePlayer->GetPlayerInfo();
+    if (playerInfo == nullptr || !playerInfo->IsConnected() || !playerInfo->IsPlayer()) {
+        return SPAWN_AI_STATUS_INVALID_DATA;
+    }
+
+    const Vector nativeOrigin = playerInfo->GetAbsOrigin();
+    const SpawnAiVec3 startPosition{
+        nativeOrigin.x,
+        nativeOrigin.y,
+        nativeOrigin.z
+    };
+    if (!std::isfinite(startPosition.x)
+        || !std::isfinite(startPosition.y)
+        || !std::isfinite(startPosition.z)) {
+        return SPAWN_AI_STATUS_INVALID_DATA;
+    }
+
+    // Synchronize the Rust-owned graph before asking it to choose a reachable
+    // random area. This is the same zero-bot update used by the path diagnostic.
+    SpawnAiWorldSnapshot world{};
+    world.struct_size = static_cast<uint32_t>(sizeof(world));
+    world.abi_version = SPAWN_AI_ABI_VERSION;
+    world.map_generation = mapGeneration_;
+    world.game_time_seconds = gameTimeSeconds;
+    world.nav_areas = navAreasSnapshot_.data();
+    world.nav_area_count = static_cast<uint32_t>(navAreasSnapshot_.size());
+    world.nav_connections = navConnectionsSnapshot_.data();
+    world.nav_connection_count = static_cast<uint32_t>(navConnectionsSnapshot_.size());
+
+    SpawnAiFrameInput frame{};
+    frame.struct_size = static_cast<uint32_t>(sizeof(frame));
+    frame.abi_version = SPAWN_AI_ABI_VERSION;
+    frame.world = &world;
+    frame.bots = nullptr;
+    frame.bot_count = 0;
+
+    uint32_t ignoredActionCount = 0;
+    const SpawnAiStatus syncStatus = core_.Update(
+        frame,
+        nullptr,
+        0,
+        &ignoredActionCount);
+    if (syncStatus != SPAWN_AI_STATUS_OK) {
+        return syncStatus;
+    }
+
+    uint32_t goalAreaId = 0;
+    const SpawnAiStatus status = core_.PickRandomGoal(
+        mapGeneration_,
+        startPosition,
+        minDistance,
+        maxDistance,
+        randomSeed,
+        goalPosition,
+        &goalAreaId);
+    if (status != SPAWN_AI_STATUS_OK) {
+        return status;
+    }
+
+    BotRegistration &registration = bots_[static_cast<size_t>(client)];
+    registration.goalPosition = *goalPosition;
+    registration.hasGoal = true;
+    return SPAWN_AI_STATUS_OK;
 }
 
 SpawnAiStatus TF2RustBotsExtension::ProcessBotCommand(
