@@ -1,5 +1,6 @@
 #include <sourcemod>
 #include <sdktools>
+#include <sdktools_tempents_stocks>
 #include <tf2>
 #include <tf2_stocks>
 #include <tf2_rustbots>
@@ -13,7 +14,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.18.0",
+    version = "0.19.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -26,11 +27,15 @@ int g_NextBotNumber = 1;
 
 ConVar g_hAutoWander;
 ConVar g_hLocalAvoidance;
+ConVar g_hVisualizePaths;
+int g_PathBeamSprite = 0;
 float g_LocalSteeringLastCheck[MAXPLAYERS + 1];
 float g_LocalSteeringYawOffset[MAXPLAYERS + 1];
 int g_LocalSteeringState[MAXPLAYERS + 1];
 bool g_WanderGoalActive[MAXPLAYERS + 1];
 bool g_WanderManualOverride[MAXPLAYERS + 1];
+bool g_BotGoalActive[MAXPLAYERS + 1];
+float g_BotGoal[MAXPLAYERS + 1][3];
 float g_WanderGoal[MAXPLAYERS + 1][3];
 float g_WanderLastOrigin[MAXPLAYERS + 1][3];
 float g_WanderLastProgressTime[MAXPLAYERS + 1];
@@ -40,6 +45,12 @@ float g_WanderLastProgressTime[MAXPLAYERS + 1];
 #define TF2RB_WANDER_REACHED_DISTANCE 96.0
 #define TF2RB_WANDER_PROGRESS_DISTANCE 48.0
 #define TF2RB_WANDER_STUCK_TIMEOUT 12.0
+
+#define TF2RB_PATH_VISUALIZE_INTERVAL 0.35
+#define TF2RB_PATH_VISUALIZE_BEAM_LIFE 0.45
+#define TF2RB_PATH_VISUALIZE_BEAM_WIDTH 2.5
+#define TF2RB_PATH_VISUALIZE_MAX_BOTS 4
+#define TF2RB_PATH_VISUALIZE_MAX_EDGES 64
 
 public void OnPluginStart()
 {
@@ -80,7 +91,24 @@ public void OnPluginStart()
         0.0,
         true,
         1.0);
+    g_hVisualizePaths = CreateConVar(
+        "sm_rustbots_visualize_paths",
+        "0",
+        "Draw current navmesh route previews with colored beams (max 4 bots, 64 edges each).",
+        FCVAR_NOTIFY,
+        true,
+        0.0,
+        true,
+        1.0);
+
+    g_PathBeamSprite = PrecacheModel("materials/sprites/laserbeam.vmt", true);
+    if (g_PathBeamSprite <= 0)
+    {
+        LogError("[TF2-RustBots] Could not precache laserbeam sprite; path visualization is unavailable.");
+    }
+
     CreateTimer(1.0, Timer_AutoWander, _, TIMER_REPEAT);
+    CreateTimer(TF2RB_PATH_VISUALIZE_INTERVAL, Timer_VisualizeBotPaths, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
 
     PrintToServer(
         "[TF2-RustBots] Stage 4G ready; ABI %d. Use sm_rustbots_add, sm_rustbots_goto or sm_rustbots_wander.",
@@ -199,6 +227,7 @@ public void Frame_InitializeBot(any userId)
     g_LastReportedStatus[bot] = 0;
     g_WanderGoalActive[bot] = false;
     g_WanderManualOverride[bot] = false;
+    g_BotGoalActive[bot] = false;
 
     PrintToServer(
         "[TF2-RustBots] Managed bot ready: %N (client %d, userid %d).",
@@ -325,11 +354,13 @@ public Action Command_FindPath(int client, int args)
         {
             float heightChange = 0.0;
             int edgeFlags = 0;
+            float portalCenter[3];
             if (!TF2RustBots_GetNavConnectionInfo(
                 pathAreaIds[index],
                 pathAreaIds[index + 1],
                 heightChange,
-                edgeFlags))
+                edgeFlags,
+                portalCenter))
             {
                 continue;
             }
@@ -445,6 +476,11 @@ public Action Command_Goto(int client, int args)
 
     g_WanderManualOverride[bot] = true;
     g_WanderGoalActive[bot] = false;
+    g_BotGoalActive[bot] = true;
+    for (int axis = 0; axis < 3; axis++)
+    {
+        g_BotGoal[bot][axis] = goal[axis];
+    }
 
     ReplyToCommand(client,
         "[TF2-RustBots] Destination set for %N: (%.1f, %.1f, %.1f).",
@@ -474,6 +510,7 @@ public Action Command_Stop(int client, int args)
     TF2RustBots_ClearBotGoal(bot);
     g_WanderManualOverride[bot] = true;
     g_WanderGoalActive[bot] = false;
+    g_BotGoalActive[bot] = false;
     ReplyToCommand(client,
         "[TF2-RustBots] Cleared destination for %N; movement will stop on its next command tick.",
         bot);
@@ -655,6 +692,140 @@ int CleanupAllOwnedBots(bool kickClients)
     return removed;
 }
 
+
+public Action Timer_VisualizeBotPaths(Handle timer)
+{
+    if (g_hVisualizePaths == null
+        || !g_hVisualizePaths.BoolValue
+        || g_PathBeamSprite <= 0)
+    {
+        return Plugin_Continue;
+    }
+
+    int visualizedBots = 0;
+    for (int bot = 1; bot <= MaxClients; bot++)
+    {
+        if (!IsTrackedBotCurrent(bot) || !g_BotGoalActive[bot])
+        {
+            continue;
+        }
+
+        if (visualizedBots >= TF2RB_PATH_VISUALIZE_MAX_BOTS)
+        {
+            break;
+        }
+        visualizedBots++;
+
+        VisualizeOneBotPath(bot);
+    }
+
+    return Plugin_Continue;
+}
+
+void VisualizeOneBotPath(int bot)
+{
+    int pathAreaIds[512];
+    int pathCount = 0;
+    int startAreaId = 0;
+    int goalAreaId = 0;
+    int status = TF2RustBots_FindPathFromBot(
+        bot,
+        g_BotGoal[bot][0],
+        g_BotGoal[bot][1],
+        g_BotGoal[bot][2],
+        512.0,
+        8192,
+        pathAreaIds,
+        sizeof(pathAreaIds),
+        pathCount,
+        startAreaId,
+        goalAreaId);
+
+    if (status != 0 || pathCount <= 0)
+    {
+        return;
+    }
+
+    float segmentStart[3];
+    GetClientAbsOrigin(bot, segmentStart);
+
+    int walkColor[4] = {70, 220, 110, 255};
+    int jumpColor[4] = {255, 190, 55, 255};
+    int dropColor[4] = {65, 185, 255, 255};
+    int goalColor[4] = {255, 255, 255, 255};
+
+    int edgeCount = pathCount - 1;
+    int edgesToDraw = edgeCount;
+    if (edgesToDraw > TF2RB_PATH_VISUALIZE_MAX_EDGES)
+    {
+        edgesToDraw = TF2RB_PATH_VISUALIZE_MAX_EDGES;
+    }
+
+    for (int index = 0; index < edgesToDraw; index++)
+    {
+        float heightChange = 0.0;
+        int edgeFlags = 0;
+        float portalCenter[3];
+        if (!TF2RustBots_GetNavConnectionInfo(
+            pathAreaIds[index],
+            pathAreaIds[index + 1],
+            heightChange,
+            edgeFlags,
+            portalCenter))
+        {
+            return;
+        }
+
+        if ((edgeFlags & TF2RB_NAV_CONNECTION_DROP_DOWN) != 0)
+        {
+            DrawPathBeam(segmentStart, portalCenter, dropColor);
+        }
+        else if ((edgeFlags & TF2RB_NAV_CONNECTION_JUMP_UP) != 0)
+        {
+            DrawPathBeam(segmentStart, portalCenter, jumpColor);
+        }
+        else
+        {
+            DrawPathBeam(segmentStart, portalCenter, walkColor);
+        }
+
+        segmentStart[0] = portalCenter[0];
+        segmentStart[1] = portalCenter[1];
+        segmentStart[2] = portalCenter[2];
+    }
+
+    if (edgesToDraw == edgeCount)
+    {
+        DrawPathBeam(segmentStart, g_BotGoal[bot], goalColor);
+    }
+}
+
+void DrawPathBeam(const float start[3], const float end[3], const int color[4])
+{
+    float dx = end[0] - start[0];
+    float dy = end[1] - start[1];
+    float dz = end[2] - start[2];
+    if (dx * dx + dy * dy + dz * dz < 4.0)
+    {
+        return;
+    }
+
+    TE_SetupBeamPoints(
+        start,
+        end,
+        g_PathBeamSprite,
+        0,
+        0,
+        0,
+        TF2RB_PATH_VISUALIZE_BEAM_LIFE,
+        TF2RB_PATH_VISUALIZE_BEAM_WIDTH,
+        TF2RB_PATH_VISUALIZE_BEAM_WIDTH,
+        0,
+        0.0,
+        color,
+        0);
+    TE_SendToAllInRange(start, RangeType_Visibility);
+}
 
 #define TF2RB_LOCAL_AVOIDANCE_INTERVAL 0.12
 #define TF2RB_LOCAL_AVOIDANCE_DISTANCE 64.0
@@ -893,10 +1064,12 @@ void ClearBotState(int client)
     g_LastReportedStatus[client] = 0;
     g_WanderGoalActive[client] = false;
     g_WanderManualOverride[client] = false;
+    g_BotGoalActive[client] = false;
     g_WanderLastProgressTime[client] = 0.0;
     for (int axis = 0; axis < 3; axis++)
     {
         g_WanderGoal[client][axis] = 0.0;
+        g_BotGoal[client][axis] = 0.0;
         g_WanderLastOrigin[client][axis] = 0.0;
     }
 }
@@ -1030,6 +1203,10 @@ bool AssignRandomWanderGoal(int client)
     g_WanderGoal[client][0] = goalX;
     g_WanderGoal[client][1] = goalY;
     g_WanderGoal[client][2] = goalZ;
+    g_BotGoal[client][0] = goalX;
+    g_BotGoal[client][1] = goalY;
+    g_BotGoal[client][2] = goalZ;
+    g_BotGoalActive[client] = true;
 
     float origin[3];
     GetClientAbsOrigin(client, origin);
