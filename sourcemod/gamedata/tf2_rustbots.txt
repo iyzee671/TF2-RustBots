@@ -1,0 +1,26 @@
+<GameData>
+{
+    "Games"
+    {
+        "tf"
+        {
+            "Signatures"
+            {
+                "TheNavAreas"
+                {
+                    "library" "server"
+
+                    // On 64-bit Windows this is a validated 64-byte slice of
+                    // CNavMesh::CommandNavUpdateLighting. The RIP-relative
+                    // operands point at TheNavAreas and its m_Size field.
+                    "windows64"
+                    "\x48\x8B\x05\x2A\x2A\x2A\x2A\x8B\xCF\x48\x8B\x0C\xC8\x48\x8B\x01\xFF\x90\x2A\x2A\x2A\x2A\x84\xC0\x8D\x4B\x01\x0F\x44\xCB\xFF\xC7\x3B\x3D\x2A\x2A\x2A\x2A\x8B\xD9\x7C\x2A\x44\x8B\x05\x2A\x2A\x2A\x2A\x48\x8D\x0D\x2A\x2A\x2A\x2A\x8B\xD3\xFF\x15\x2A\x2A\x2A\x2A"
+
+                    // Linux uses the exported global symbol. The address
+                    // points to the NavAreaVector object itself.
+                    "linux64" "@TheNavAreas"
+                }
+            }
+        }
+    }
+}
