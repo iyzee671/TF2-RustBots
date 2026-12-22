@@ -163,27 +163,31 @@ impl SpawnAiContext {
             state.goal_position
         } else {
             let next_area_id = state.route[state.next_area_index];
-            let Some(waypoint) = graph.transition_waypoint(current_area_id, next_area_id) else {
-                // A missing transition means this route is no longer consistent
-                // with the cached graph. Rebuild once from the current area.
-                if !rebuild_bot_route(graph, state, current_area_id) {
-                    state.failed = true;
-                    return action;
-                }
-                if state.next_area_index >= state.route.len() {
-                    state.goal_position
-                } else {
-                    let Some(replanned_waypoint) = graph.transition_waypoint(
-                        current_area_id,
-                        state.route[state.next_area_index],
-                    ) else {
+            match graph.transition_waypoint(current_area_id, next_area_id) {
+                Some(waypoint) => waypoint,
+                None => {
+                    // A missing transition means this route is no longer
+                    // consistent with the cached graph. Rebuild once.
+                    if !rebuild_bot_route(graph, state, current_area_id) {
                         state.failed = true;
                         return action;
-                    };
-                    replanned_waypoint
+                    }
+                    if state.next_area_index >= state.route.len() {
+                        state.goal_position
+                    } else {
+                        match graph.transition_waypoint(
+                            current_area_id,
+                            state.route[state.next_area_index],
+                        ) {
+                            Some(replanned_waypoint) => replanned_waypoint,
+                            None => {
+                                state.failed = true;
+                                return action;
+                            }
+                        }
+                    }
                 }
-            };
-            waypoint
+            }
         };
 
         let dx = target.x - player.origin.x;
