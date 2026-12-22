@@ -88,6 +88,10 @@ typedef struct SpawnAiNavAreaSnapshot {
     float half_depth;
 } SpawnAiNavAreaSnapshot;
 
+enum SpawnAiNavConnectionFlags {
+    SPAWN_AI_NAV_CONNECTION_JUMP_UP = 1u << 0
+};
+
 typedef struct SpawnAiNavConnectionSnapshot {
     uint32_t struct_size;
     uint32_t from_area_id;
