@@ -194,10 +194,12 @@ bool TF2RustBotsExtension::RegisterBot(const int client) noexcept {
         return true;
     }
 
+    // A client slot may be reused for a different connection. Reset every
+    // field, including velocity history, before tracking the new fake client.
+    registration = BotRegistration{};
     registration.registered = true;
     registration.userId = userId;
     registration.serial = serial;
-    registration.updateCount = 0;
     return true;
 }
 
