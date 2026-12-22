@@ -9,13 +9,13 @@ This repository is intentionally separate from the original SourcePawn-only impl
     ┌──────────────────────────────────────────────┐
     │ SourcePawn / SourceMod plugin                │
     │ Admin commands · fake-client lifecycle       │
-    │ command callback · temporary snapshots       │
+    │ thin per-command trigger · TF2 class ID       │
     └──────────────────────┬───────────────────────┘
                            │ SourceMod native API
     ┌──────────────────────▼───────────────────────┐
     │ C++ SourceMod extension                      │
-    │ client validation · registration · ABI       │
-    │ Rust context · action validation              │
+    │ client validation · native player snapshots  │
+    │ registration · Rust context · action checks   │
     └──────────────────────┬───────────────────────┘
                            │ stable C ABI
     ┌──────────────────────▼───────────────────────┐
@@ -24,7 +24,7 @@ This repository is intentionally separate from the original SourcePawn-only impl
     │ class behavior · squads · objective logic    │
     └──────────────────────────────────────────────┘
 
-Stage 3 uses a small SourcePawn snapshot adapter to prove the callback/native/FFI path before adding the HL2SDK/TF2 engine interface layer. All calls are synchronous on the game thread. This is transitional: future native snapshot extraction will move engine-facing reads into C++.
+Stage 4A moves common player-state extraction into the C++ extension through TF2's HL2SDK `IPlayerInfo` interface. SourcePawn remains responsible for bot lifecycle/admin commands and acts as the per-command trigger; it supplies only the TF2-specific class ID and tick/time context. Velocity is estimated from successive native origin samples because `IPlayerInfo` does not expose physical velocity. All engine reads and Rust calls remain synchronous on the game thread.
 
 ## Current milestone
 
@@ -34,7 +34,8 @@ The repository includes:
 - a Rust static library with context lifecycle and a validated frame update;
 - a C++ bridge and a real SourceMod extension linked with Rust;
 - SourcePawn readiness and ABI-version natives;
-- a SourcePawn fake-client lifecycle and command-pipeline plugin;
+- a SourcePawn fake-client lifecycle/admin plugin with a thin command trigger;
+- native TF2 player-state extraction through `IPlayerInfo`;
 - Windows and Linux CI for the Rust core, ABI smoke test and SourceMod extension.
 
 The Rust update remains deliberately neutral. It validates snapshots and returns one action per managed bot with flags == 0. The current command pipeline does not move, aim, fire or otherwise alter the bot's user command.
@@ -56,12 +57,13 @@ Requirements: Rust stable (rustup and cargo), CMake 3.20+, and a C++17 compiler.
 ## Build the SourceMod extension
 
     git clone --branch 1.12-dev --recurse-submodules https://github.com/alliedmodders/sourcemod deps/sourcemod
-    cmake -S native -B build -DCMAKE_BUILD_TYPE=Release -DSOURCEMOD_SDK="$PWD/deps/sourcemod"
+    git clone --branch tf2 https://github.com/alliedmodders/hl2sdk deps/hl2sdk-tf2
+    cmake -S native -B build -DCMAKE_BUILD_TYPE=Release -DSOURCEMOD_SDK="$PWD/deps/sourcemod" -DHL2SDK_TF2="$PWD/deps/hl2sdk-tf2"
     cmake --build build --config Release
 
 On Windows with a Visual Studio generator:
 
-    cmake -S native -B build -A x64 -DCMAKE_BUILD_TYPE=Release "-DSOURCEMOD_SDK=$PWD\deps\sourcemod"
+    cmake -S native -B build -A x64 -DCMAKE_BUILD_TYPE=Release "-DSOURCEMOD_SDK=$PWD\deps\sourcemod" "-DHL2SDK_TF2=$PWD\deps\hl2sdk-tf2"
     cmake --build build --config Release --clean-first
 
 The extension is emitted as tf2_rustbots.ext.dll on Windows. For a 64-bit
@@ -80,16 +82,18 @@ The tf2_rustbots.inc include declares the extension dependency and native
 interfaces. Place the compiled .smx files under
 tf/addons/sourcemod/plugins/.
 
-## Stage 3 test commands
+## Stage 4A test commands
 
     sm_rustbots_add
     sm_rustbots_status
     sm_rustbots_remove
 
-The first command creates one RED Scout fake client. The status command shows
-the client registration and successful Rust update count. The remove command
-kicks only bots created by this plugin. Plugin unload and map end also clean
-up project-owned bots.
+The first command creates one RED Scout fake client. While it is in-game, the
+C++ extension reads its native player state through `IPlayerInfo` and forwards
+an immutable snapshot to Rust. The status command shows the client registration
+and successful Rust update count. The remove command kicks only bots created
+by this plugin. Plugin unload and map end also clean up project-owned bots.
+The Rust core still returns neutral actions; no movement or aiming is applied.
 
 ## Migration principles
 
@@ -111,7 +115,8 @@ up project-owned bots.
 | C++ context bridge and ABI layout checks | CI and local compilation pass |
 | Linked C++/Rust ABI smoke test | Windows and Linux CI pass |
 | SourceMod extension bootstrap | Runtime verified in TF2 listen server |
-| Fake-client lifecycle and command pipeline | Implemented; live bot test pending |
+| Fake-client lifecycle and neutral command pipeline | Live-tested: create, register, update and remove |
+| Native player-state extraction through TF2 IPlayerInfo | Implemented; CI and live-server verification pending |
 | Native navmesh extraction and Rust pathfinding | Not started |
 | Actual movement and combat actions | Not started |
 
