@@ -51,3 +51,32 @@ jobs:
 
       - name: Run C++/Rust ABI smoke test
         run: ctest --test-dir build --build-config Release --output-on-failure
+
+      - name: Compile SourcePawn plugins (SourceMod 1.13.0.7344)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "sourcemod-7344.zip"
+          $extract = Join-Path $env:RUNNER_TEMP "sourcemod-7344"
+          $output = Join-Path $env:RUNNER_TEMP "sourcemod-compiled"
+          $url = "https://github.com/alliedmodders/sourcemod/releases/download/1.13.0.7344/sourcemod-1.13.0-git7344-windows.zip"
+
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $extract -Force
+
+          $scripting = Join-Path $extract "addons/sourcemod/scripting"
+          $include = Join-Path $scripting "include"
+          New-Item -ItemType Directory -Force -Path $output | Out-Null
+          Copy-Item "sourcemod/scripting/include/tf2_rustbots.inc" $include
+
+          Push-Location $scripting
+          try {
+            & .\spcomp.exe -i "$include" -o (Join-Path $output "tf2_rustbots.smx") "$env:GITHUB_WORKSPACE/sourcemod/scripting/tf2_rustbots.sp"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            & .\spcomp.exe -i "$include" -o (Join-Path $output "tf2_rustbots_status.smx") "$env:GITHUB_WORKSPACE/sourcemod/scripting/tf2_rustbots_status.sp"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          finally {
+            Pop-Location
+          }
