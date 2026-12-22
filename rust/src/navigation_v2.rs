@@ -176,7 +176,7 @@ impl RouteCorridor {
 
 /// A point the engine adapter should hull-sweep before committing to a
 /// portal lane. The parameter is normalized along the already-inset opening.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(crate) struct PortalProbeTarget {
     pub(crate) portal_fraction: f32,
     pub(crate) position: SpawnAiVec3,
@@ -213,7 +213,7 @@ pub(crate) enum PortalSteeringStatus {
 /// Target selection is always a movement target. When no probe is clear, the
 /// normal portal target is returned so collision uncertainty never becomes an
 /// unconditional stop command.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(crate) struct PortalSteeringTarget {
     pub(crate) position: SpawnAiVec3,
     pub(crate) portal_fraction: f32,
