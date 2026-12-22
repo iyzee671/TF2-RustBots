@@ -47,3 +47,38 @@ native int TF2RustBots_TickBot(
     int classId,
     int serverTick,
     float gameTime);
+
+/**
+ * Finds a route from a managed bot's current origin to a world-space goal.
+ *
+ * The native snaps both positions to the nearest Rust-owned nav-area
+ * footprints, then performs bounded A*. It never changes player commands.
+ *
+ * @param client             Managed fake-client index used as the route start.
+ * @param goalX              Goal world X coordinate.
+ * @param goalY              Goal world Y coordinate.
+ * @param goalZ              Goal world Z coordinate.
+ * @param maxSnapDistance    Maximum distance for snapping either position.
+ * @param maxExpansions      Maximum A* node expansions for this query.
+ * @param pathAreaIds        Output array receiving ordered nav-area IDs.
+ * @param pathCapacity       Number of cells in pathAreaIds.
+ * @param pathCount          Receives the number of required/written area IDs.
+ * @param startAreaId        Receives the resolved start area ID.
+ * @param goalAreaId         Receives the resolved goal area ID.
+ *
+ * @return SpawnAiStatus numeric value (0 success, 3 output too small,
+ *         6 no cached nav graph, 7 a position could not be snapped,
+ *         8 no route, 9 expansion budget reached).
+ */
+native int TF2RustBots_FindPathFromBot(
+    int client,
+    float goalX,
+    float goalY,
+    float goalZ,
+    float maxSnapDistance,
+    int maxExpansions,
+    int pathAreaIds[],
+    int pathCapacity,
+    int &pathCount,
+    int &startAreaId,
+    int &goalAreaId);
