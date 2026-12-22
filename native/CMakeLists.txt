@@ -152,7 +152,11 @@ if (CARGO_EXECUTABLE)
         )
 
         if (MSVC)
-            target_compile_definitions(tf2_rustbots_extension PRIVATE WIN32 _WINDOWS COMPILER_MSVC)
+            # Mirror the TF2 SDK's 64-bit Windows compiler defines. In particular,
+            # threadtools.h requires COMPILER_MSVC64 for its pause intrinsic.
+            target_compile_definitions(tf2_rustbots_extension PRIVATE
+                WIN32 _WINDOWS COMPILER_MSVC COMPILER_MSVC64
+            )
             target_compile_options(tf2_rustbots_extension PRIVATE /W3)
             target_link_libraries(tf2_rustbots_extension PRIVATE
                 Synchronization
