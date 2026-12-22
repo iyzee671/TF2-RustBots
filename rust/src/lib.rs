@@ -28,6 +28,7 @@ const BOT_NAV_MOVE_SPEED: f32 = 300.0;
 const BOT_NAV_GOAL_TOLERANCE: f32 = 36.0;
 const BOT_NAV_STUCK_TIMEOUT_SECONDS: f64 = 0.85;
 const BOT_NAV_PROGRESS_DISTANCE: f32 = 16.0;
+const BOT_NAV_STUCK_JUMP_ATTEMPTS: u8 = 2;
 const BOT_NAV_JUMP_TRIGGER_DISTANCE: f32 = 64.0;
 const BOT_NAV_BUTTON_JUMP: u64 = 1 << 1;
 
@@ -42,6 +43,7 @@ struct BotNavigationState {
     last_current_area: Option<u32>,
     avoided_edges: Vec<(u32, u32)>,
     jump_attempted_transition: Option<(u32, u32)>,
+    stuck_jump_attempts: u8,
     last_progress_position: abi::SpawnAiVec3,
     last_progress_time: f64,
     has_progress_sample: bool,
@@ -155,6 +157,7 @@ impl SpawnAiContext {
                 state.next_area_index = state.next_area_index.max(route_index + 1);
                 if state.last_current_area != Some(current_area_id) {
                     state.jump_attempted_transition = None;
+                    state.stuck_jump_attempts = 0;
                     state.last_progress_position = player.origin;
                     state.last_progress_time = game_time_seconds;
                     state.has_progress_sample = true;
@@ -166,6 +169,7 @@ impl SpawnAiContext {
                 // This prevents a per-command A* retry loop when it is off-route.
                 if state.last_current_area != Some(current_area_id) {
                     state.last_current_area = Some(current_area_id);
+                    state.stuck_jump_attempts = 0;
                     if !rebuild_bot_route(graph, state, current_area_id) {
                         state.failed = true;
                         return action;
@@ -239,38 +243,6 @@ impl SpawnAiContext {
             return action;
         }
 
-        // A static navmesh can describe a portal as connected even when a
-        // prop physically blocks the direct approach. Detect sustained lack
-        // of world-space progress, exclude that directed edge, and let A*
-        // choose another route through the cached graph.
-        if !state.has_progress_sample {
-            state.last_progress_position = player.origin;
-            state.last_progress_time = game_time_seconds;
-            state.has_progress_sample = true;
-        } else {
-            let moved_squared = distance_squared(state.last_progress_position, player.origin);
-            if moved_squared >= BOT_NAV_PROGRESS_DISTANCE * BOT_NAV_PROGRESS_DISTANCE {
-                state.last_progress_position = player.origin;
-                state.last_progress_time = game_time_seconds;
-            } else if game_time_seconds - state.last_progress_time >= BOT_NAV_STUCK_TIMEOUT_SECONDS {
-                if state.next_area_index < state.route.len() {
-                    let blocked_transition = (current_area_id, state.route[state.next_area_index]);
-                    if !state.avoided_edges.contains(&blocked_transition) {
-                        state.avoided_edges.push(blocked_transition);
-                        if rebuild_bot_route(graph, state, current_area_id) {
-                            state.last_progress_position = player.origin;
-                            state.last_progress_time = game_time_seconds;
-                            return action;
-                        }
-                    }
-                    state.failed = true;
-                    return action;
-                }
-                state.failed = true;
-                return action;
-            }
-        }
-
         let yaw = dy.atan2(dx).to_degrees();
         action.flags = SPAWN_AI_ACTION_SET_MOVEMENT | SPAWN_AI_ACTION_SET_VIEW_ANGLES;
         action.forward_move = BOT_NAV_MOVE_SPEED;
@@ -281,6 +253,54 @@ impl SpawnAiContext {
             y: normalize_yaw(yaw),
             z: player.eye_angles.z,
         };
+
+        // A static navmesh can describe a portal as connected even when a
+        // prop physically blocks the direct approach. First try a grounded
+        // jump while continuing forward. Only after two unsuccessful jump
+        // pulses do we blacklist the directed edge and let A* find a detour.
+        if !state.has_progress_sample {
+            state.last_progress_position = player.origin;
+            state.last_progress_time = game_time_seconds;
+            state.has_progress_sample = true;
+        } else {
+            let moved_squared = distance_squared(state.last_progress_position, player.origin);
+            if moved_squared >= BOT_NAV_PROGRESS_DISTANCE * BOT_NAV_PROGRESS_DISTANCE {
+                state.last_progress_position = player.origin;
+                state.last_progress_time = game_time_seconds;
+                state.stuck_jump_attempts = 0;
+            } else if game_time_seconds - state.last_progress_time >= BOT_NAV_STUCK_TIMEOUT_SECONDS {
+                if state.stuck_jump_attempts < BOT_NAV_STUCK_JUMP_ATTEMPTS {
+                    // If the bot is airborne, defer the attempt until a later
+                    // grounded check. Resetting the timer avoids command-rate
+                    // retries while still allowing an immediate jump on landing.
+                    state.last_progress_position = player.origin;
+                    state.last_progress_time = game_time_seconds;
+                    if player.flags & SPAWN_AI_PLAYER_GROUNDED != 0 {
+                        action.flags |= SPAWN_AI_ACTION_SET_BUTTONS;
+                        action.buttons_mask = BOT_NAV_BUTTON_JUMP;
+                        action.buttons = BOT_NAV_BUTTON_JUMP;
+                        state.stuck_jump_attempts += 1;
+                    }
+                    return action;
+                }
+
+                if state.next_area_index < state.route.len() {
+                    let blocked_transition = (current_area_id, state.route[state.next_area_index]);
+                    if !state.avoided_edges.contains(&blocked_transition) {
+                        state.avoided_edges.push(blocked_transition);
+                        if rebuild_bot_route(graph, state, current_area_id) {
+                            state.last_progress_position = player.origin;
+                            state.last_progress_time = game_time_seconds;
+                            return stopped_action(bot.entity_index);
+                        }
+                    }
+                    state.failed = true;
+                    return stopped_action(bot.entity_index);
+                }
+                state.failed = true;
+                return stopped_action(bot.entity_index);
+            }
+        }
 
         // Navmesh jump areas are traversal hints. Pulse IN_JUMP once when the
         // bot is grounded and close enough to the transition portal to carry
@@ -391,6 +411,7 @@ fn rebuild_bot_route(
             state.route = route;
             state.next_area_index = 1;
             state.jump_attempted_transition = None;
+            state.stuck_jump_attempts = 0;
             state.failed = false;
             true
         }
@@ -1052,26 +1073,67 @@ mod tests {
     }
 
     #[test]
-    fn bot_stall_blacklists_blocked_portal_and_replans_around_it() {
+    fn bot_jumps_while_stuck_before_blacklisting_and_rerouting() {
+        let mut context = navigation_detour_context();
+        let bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
+        let mut player = navigation_test_player(0.0, 77);
+        player.flags |= SPAWN_AI_PLAYER_GROUNDED;
+
+        let first = context.action_for_bot(&bot, Some(&player), 1.0);
+        assert!(first.forward_move > 0.0);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().route, vec![10, 20]);
+
+        // The first stuck timeout emits a one-command jump and preserves
+        // forward movement so the bot can hop over the obstruction.
+        let first_jump = context.action_for_bot(&bot, Some(&player), 1.9);
+        assert!(first_jump.forward_move > 0.0);
+        assert_ne!(first_jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+        assert_eq!(first_jump.buttons_mask, BOT_NAV_BUTTON_JUMP);
+        assert_eq!(first_jump.buttons, BOT_NAV_BUTTON_JUMP);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 1);
+        assert!(context.bot_navigation.get(&2).unwrap().avoided_edges.is_empty());
+
+        // A second unsuccessful stuck interval triggers another jump pulse.
+        let second_jump = context.action_for_bot(&bot, Some(&player), 2.8);
+        assert!(second_jump.forward_move > 0.0);
+        assert_ne!(second_jump.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+        assert_eq!(second_jump.buttons_mask, BOT_NAV_BUTTON_JUMP);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 2);
+        assert!(context.bot_navigation.get(&2).unwrap().avoided_edges.is_empty());
+
+        // Only after both jump attempts fail does the old detour recovery run.
+        let reroute = context.action_for_bot(&bot, Some(&player), 3.7);
+        assert_eq!(reroute.forward_move, 0.0);
+        let state = context.bot_navigation.get(&2).unwrap();
+        assert_eq!(state.avoided_edges, vec![(10, 20)]);
+        assert_eq!(state.route, vec![10, 30, 20]);
+        assert_eq!(state.stuck_jump_attempts, 0);
+
+        let alternate = context.action_for_bot(&bot, Some(&player), 3.71);
+        assert!(alternate.forward_move > 0.0);
+        assert!((alternate.view_angles.y - 90.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn bot_waits_until_grounded_before_using_stuck_jump() {
         let mut context = navigation_detour_context();
         let bot = navigation_test_bot(SPAWN_AI_GOAL_POSITION);
         let player = navigation_test_player(0.0, 77);
 
         let first = context.action_for_bot(&bot, Some(&player), 1.0);
         assert!(first.forward_move > 0.0);
-        assert_eq!(context.bot_navigation.get(&2).unwrap().route, vec![10, 20]);
 
-        // No world-space movement for longer than the configured stuck window.
-        let recovery = context.action_for_bot(&bot, Some(&player), 1.9);
-        assert_eq!(recovery.forward_move, 0.0);
-        let state = context.bot_navigation.get(&2).unwrap();
-        assert_eq!(state.avoided_edges, vec![(10, 20)]);
-        assert_eq!(state.route, vec![10, 30, 20]);
+        let airborne_stall = context.action_for_bot(&bot, Some(&player), 1.9);
+        assert!(airborne_stall.forward_move > 0.0);
+        assert_eq!(airborne_stall.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+        assert_eq!(context.bot_navigation.get(&2).unwrap().stuck_jump_attempts, 0);
+        assert!(context.bot_navigation.get(&2).unwrap().avoided_edges.is_empty());
 
-        // On the next command tick, face the alternate portal instead.
-        let alternate = context.action_for_bot(&bot, Some(&player), 1.91);
-        assert!(alternate.forward_move > 0.0);
-        assert!((alternate.view_angles.y - 90.0).abs() < 0.001);
+        let mut grounded = player;
+        grounded.flags |= SPAWN_AI_PLAYER_GROUNDED;
+        let landed_stall = context.action_for_bot(&bot, Some(&grounded), 2.8);
+        assert_ne!(landed_stall.flags & SPAWN_AI_ACTION_SET_BUTTONS, 0);
+        assert_eq!(landed_stall.buttons, BOT_NAV_BUTTON_JUMP);
     }
 
     #[test]
