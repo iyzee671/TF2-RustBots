@@ -25,7 +25,7 @@ jobs:
 
       - name: Verify SourceMod extension API compatibility
         shell: bash
-        run: grep -E '^#define SMINTERFACE_EXTENSIONAPI_VERSION[[:space:]]+8$' deps/sourcemod/public/IExtensionSys.h
+        run: grep -E '^[[:space:]]*#define[[:space:]]+SMINTERFACE_EXTENSIONAPI_VERSION[[:space:]]+8([[:space:]]|$)' deps/sourcemod/public/IExtensionSys.h
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
