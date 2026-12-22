@@ -150,7 +150,7 @@ The `path` command is diagnostic only. To move a bot, assign a destination with 
 |---|---|
 | Separate repository and architecture | Complete |
 | Versioned C ABI | Implemented and checked |
-| Rust core lifecycle and frame contract | Implemented as a neutral stub; CI tests pass |
+| Rust core lifecycle and frame contract | Implemented; CI tests pass |
 | C++ context bridge and ABI layout checks | CI and local compilation pass |
 | Linked C++/Rust ABI smoke test | Windows and Linux CI pass |
 | SourceMod extension bootstrap | Runtime verified in TF2 listen server |
