@@ -696,8 +696,9 @@ void MaybePrintBotDiagnostics(
 
     float speed2D = SquareRoot(
         velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+    bool hasPreviousOrigin = g_DiagnosticHasPreviousOrigin[client];
     float displacement2D = 0.0;
-    if (g_DiagnosticHasPreviousOrigin[client])
+    if (hasPreviousOrigin)
     {
         float dx = origin[0] - g_DiagnosticPreviousOrigin[client][0];
         float dy = origin[1] - g_DiagnosticPreviousOrigin[client][1];
@@ -711,7 +712,11 @@ void MaybePrintBotDiagnostics(
     g_DiagnosticHasPreviousOrigin[client] = true;
 
     char state[32];
-    if (status != 0)
+    if (!hasPreviousOrigin)
+    {
+        strcopy(state, sizeof(state), "BASELINE");
+    }
+    else if (status != 0)
     {
         strcopy(state, sizeof(state), "NATIVE_ERROR");
     }
@@ -748,11 +753,7 @@ void MaybePrintBotDiagnostics(
     }
 
     PrintToServer(
-        "[TF2-RustBots][DIAG] bot=%d state=%s status=%d grounded=%d "
-        "pos=(%.0f %.0f %.0f) vel=(%.1f %.1f %.1f) speed2d=%.1f moved1s=%.1f "
-        "rustMove=(%.1f %.1f %.1f) finalMove=(%.1f %.1f %.1f) "
-        "yaw=(rust %.1f final %.1f) local=(%d %.1f) "
-        "actions=%d jump=(mask %d values %d applied %d) goal=(%.0f %.0f %.0f)",
+        "[TF2-RustBots][DIAG] bot=%d state=%s status=%d grounded=%d pos=(%.0f %.0f %.0f) vel=(%.1f %.1f %.1f) speed2d=%.1f moved1s=%.1f rustMove=(%.1f %.1f %.1f) finalMove=(%.1f %.1f %.1f) yaw=(rust %.1f final %.1f) local=(%d %.1f) actions=%d jump=(mask %d values %d applied %d) goal=(%.0f %.0f %.0f)",
         client,
         state,
         status,
