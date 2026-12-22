@@ -23,9 +23,6 @@ int main() {
         areas[index].half_width = 16.0f;
         areas[index].half_depth = 16.0f;
     }
-    // The first transition enters a jump-marked area.
-    areas[1].flags = SPAWN_AI_NAV_JUMP;
-
     SpawnAiNavConnectionSnapshot connections[2]{};
     for (std::uint32_t index = 0; index < 2; ++index) {
         connections[index].struct_size =
@@ -33,6 +30,11 @@ int main() {
         connections[index].from_area_id = ids[index];
         connections[index].to_area_id = ids[index + 1];
         connections[index].traversal_cost = 64.0f;
+        if (index == 0) {
+            // This route transition is jump-required even though neither
+            // connected nav area carries NAV_MESH_JUMP.
+            connections[index].flags = SPAWN_AI_NAV_CONNECTION_JUMP_UP;
+        }
         connections[index].portal_center = SpawnAiVec3{centers[index] + 32.0f, 0.0f, 0.0f};
     }
 
