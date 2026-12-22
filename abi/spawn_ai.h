@@ -95,7 +95,10 @@ typedef struct SpawnAiNavAreaSnapshot {
 } SpawnAiNavAreaSnapshot;
 
 enum SpawnAiNavConnectionFlags {
-    SPAWN_AI_NAV_CONNECTION_JUMP_UP = 1u << 0
+    SPAWN_AI_NAV_CONNECTION_JUMP_UP = 1u << 0,
+    SPAWN_AI_NAV_CONNECTION_DROP_DOWN = 1u << 1,
+    SPAWN_AI_NAV_CONNECTION_UNTRAVERSABLE_UP = 1u << 2,
+    SPAWN_AI_NAV_CONNECTION_UNTRAVERSABLE_DROP = 1u << 3
 };
 
 typedef struct SpawnAiNavConnectionSnapshot {
