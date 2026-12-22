@@ -1,25 +1,34 @@
 # Migration plan
 
-## Stage 1 — ABI and native-core foundation (current)
+## Stage 1 — ABI and native-core foundation (complete)
 
 - [x] Separate project structure and architecture contract.
 - [x] Versioned C ABI for world, bot, navmesh and action snapshots.
 - [x] Rust static library with context lifecycle and neutral frame update.
 - [x] C++ header/layout compilation checks.
-- [ ] Compile and run Rust tests on the developer machine / CI.
-- [x] Compile C++ bridge and ABI layout checks locally (GCC 14.2, CMake 3.31.6).
-- [ ] Run the linked C++/Rust ABI smoke test in CI or on a machine with Rust installed.
+- [x] Rust tests and release build on Windows and Linux CI.
+- [x] Linked C++/Rust ABI smoke test on Windows and Linux CI.
+- [x] C++ bridge and ABI layout checks locally and in CI.
 
-Exit criterion: the Rust library can be linked by a small C++ harness, the
-harness can create/update/destroy the context, and all ABI/version checks pass.
+Exit criterion met: the linked C++ harness creates the Rust context, performs a
+neutral update, validates output and destroys the context.
 
-## Stage 2 — SourceMod extension bootstrap
+## Stage 2 — SourceMod extension bootstrap (implemented; server test pending)
 
-- Build from AlliedModders' official sample extension SDK.
-- Load the Rust static library into the extension binary.
-- Register a minimal version/status native for SourcePawn.
-- Add lifecycle and logging hooks; do not spawn or control bots yet.
-- Verify extension load/unload, map change and clean shutdown on a TF2 server.
+- [x] Build a C++ extension from AlliedModders' official SourceMod SDK support
+  source and public headers.
+- [x] Link the Rust static library and C++ ownership bridge into the extension.
+- [x] Initialize and shut down the Rust context through the SourceMod extension
+  lifecycle.
+- [x] Register minimal readiness and ABI-version natives for SourcePawn.
+- [x] Add a SourcePawn include and a small native smoke-test plugin.
+- [x] Compile the extension in Windows and Linux CI.
+- [ ] Verify extension load/unload, map change and clean shutdown on a live TF2
+  server.
+
+Exit criterion: CI proves that the native extension and Rust library link
+successfully on both platforms. Runtime integration must still be checked on
+the target TF2 server before starting fake-client work.
 
 ## Stage 3 — fake-client lifecycle and command pipeline
 

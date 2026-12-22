@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.20)
 project(tf2_rustbots_native LANGUAGES CXX)
 
 set(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
+set(SOURCEMOD_SDK "" CACHE PATH
+    "Path to an AlliedModders SourceMod source checkout (with submodules)")
 
 add_library(spawn_ai_native_bridge STATIC
     src/core_bridge.cpp
@@ -12,6 +14,9 @@ target_include_directories(spawn_ai_native_bridge PUBLIC
     "${REPO_ROOT}/abi"
 )
 target_compile_features(spawn_ai_native_bridge PUBLIC cxx_std_17)
+set_target_properties(spawn_ai_native_bridge PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+)
 
 if (MSVC)
     target_compile_options(spawn_ai_native_bridge PRIVATE /W4 /WX)
@@ -19,8 +24,9 @@ else()
     target_compile_options(spawn_ai_native_bridge PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
 
-# Rust is required for the linked smoke test. Keep the C++ bridge/header target
-# independently buildable on machines that have not installed rustup yet.
+# Rust is required for the linked smoke test and the SourceMod extension.
+# Keep the C++ bridge/header target independently buildable on machines that
+# have not installed rustup yet.
 find_program(CARGO_EXECUTABLE cargo)
 if (CARGO_EXECUTABLE)
     set(RUST_MANIFEST "${REPO_ROOT}/rust/Cargo.toml")
@@ -54,7 +60,6 @@ if (CARGO_EXECUTABLE)
     if (MSVC)
         target_compile_options(spawn_ai_abi_smoke PRIVATE /W4 /WX)
         # Rust's Windows standard library uses WaitOnAddress and WakeByAddress*.
-        # Microsoft documents these imports in Synchronization.lib.
         target_link_libraries(spawn_ai_abi_smoke PRIVATE
             Synchronization
             advapi32 bcrypt ntdll userenv ws2_32
@@ -70,6 +75,107 @@ if (CARGO_EXECUTABLE)
 
     enable_testing()
     add_test(NAME spawn_ai_abi_smoke COMMAND spawn_ai_abi_smoke)
+
+    # The SourceMod extension is opt-in. The standalone ABI harness remains
+    # usable without a full SourceMod source checkout.
+    if (SOURCEMOD_SDK)
+        get_filename_component(SOURCEMOD_SDK "${SOURCEMOD_SDK}" ABSOLUTE)
+
+        set(SOURCEMOD_REQUIRED_FILES
+            "${SOURCEMOD_SDK}/public/smsdk_ext.cpp"
+            "${SOURCEMOD_SDK}/public/smsdk_ext.h"
+            "${SOURCEMOD_SDK}/sourcepawn/include/sp_vm_api.h"
+            "${SOURCEMOD_SDK}/public/amtl/amtl/am-string.h"
+        )
+        foreach(REQUIRED_FILE IN LISTS SOURCEMOD_REQUIRED_FILES)
+            if (NOT EXISTS "${REQUIRED_FILE}")
+                message(FATAL_ERROR
+                    "Incomplete SourceMod SDK checkout: missing ${REQUIRED_FILE}. "
+                    "Clone alliedmodders/sourcemod with --recurse-submodules."
+                )
+            endif()
+        endforeach()
+
+        set(SOURCEMOD_EXTENSION_SOURCES
+            "${SOURCEMOD_SDK}/public/smsdk_ext.cpp"
+            "${REPO_ROOT}/sourcemod/native/extension.cpp"
+        )
+        if (UNIX AND NOT APPLE)
+            list(APPEND SOURCEMOD_EXTENSION_SOURCES
+                "${SOURCEMOD_SDK}/public/amtl/compat/stdcxx.cpp"
+            )
+        endif()
+
+        add_library(tf2_rustbots_extension SHARED ${SOURCEMOD_EXTENSION_SOURCES})
+        target_include_directories(tf2_rustbots_extension PRIVATE
+            "${REPO_ROOT}/sourcemod/native"
+            "${REPO_ROOT}/native/include"
+            "${REPO_ROOT}/abi"
+            "${SOURCEMOD_SDK}/public"
+            "${SOURCEMOD_SDK}/public/extensions"
+            "${SOURCEMOD_SDK}/sourcepawn/include"
+            "${SOURCEMOD_SDK}/public/amtl"
+            "${SOURCEMOD_SDK}/public/amtl/amtl"
+        )
+        target_compile_features(tf2_rustbots_extension PRIVATE cxx_std_17)
+        target_compile_definitions(tf2_rustbots_extension PRIVATE
+            SOURCEMOD_BUILD
+            HAVE_STDINT_H
+        )
+        target_link_libraries(tf2_rustbots_extension PRIVATE
+            spawn_ai_native_bridge
+            "${RUST_STATIC_LIBRARY}"
+        )
+        add_dependencies(tf2_rustbots_extension spawn_ai_rust_build)
+
+        set_target_properties(tf2_rustbots_extension PROPERTIES
+            PREFIX ""
+            OUTPUT_NAME "tf2_rustbots"
+            CXX_VISIBILITY_PRESET hidden
+            VISIBILITY_INLINES_HIDDEN ON
+        )
+
+        if (MSVC)
+            target_compile_definitions(tf2_rustbots_extension PRIVATE WIN32 _WINDOWS)
+            target_compile_options(tf2_rustbots_extension PRIVATE /W3)
+            target_link_libraries(tf2_rustbots_extension PRIVATE
+                Synchronization
+                advapi32 bcrypt ntdll userenv ws2_32
+            )
+            set_target_properties(tf2_rustbots_extension PROPERTIES SUFFIX ".ext.dll")
+        elseif (APPLE)
+            target_compile_definitions(tf2_rustbots_extension PRIVATE OSX _OSX POSIX)
+            target_link_libraries(tf2_rustbots_extension PRIVATE pthread m)
+            set_target_properties(tf2_rustbots_extension PROPERTIES SUFFIX ".ext.dylib")
+        else()
+            target_compile_definitions(tf2_rustbots_extension PRIVATE LINUX _LINUX POSIX)
+            target_compile_options(tf2_rustbots_extension PRIVATE
+                -fno-strict-aliasing
+                -fvisibility=hidden
+                -fvisibility-inlines-hidden
+                -Wno-non-virtual-dtor
+                -Wno-overloaded-virtual
+            )
+            target_link_options(tf2_rustbots_extension PRIVATE
+                -static-libstdc++
+                -static-libgcc
+            )
+            target_link_libraries(tf2_rustbots_extension PRIVATE
+                dl pthread m rt util
+            )
+            set_target_properties(tf2_rustbots_extension PROPERTIES SUFFIX ".ext.so")
+        endif()
+
+        message(STATUS "SourceMod extension target enabled: tf2_rustbots_extension")
+    else()
+        message(STATUS
+            "SOURCEMOD_SDK was not set: skipping the SourceMod extension target")
+    endif()
 else()
-    message(WARNING "cargo was not found: building C++ bridge/layout checks only; Rust ABI smoke test is disabled")
+    if (SOURCEMOD_SDK)
+        message(FATAL_ERROR
+            "SOURCEMOD_SDK was provided, but cargo was not found. Install Rust stable first.")
+    endif()
+    message(WARNING
+        "cargo was not found: building C++ bridge/layout checks only; Rust ABI smoke test is disabled")
 endif()
