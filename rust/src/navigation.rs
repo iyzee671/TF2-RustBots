@@ -47,6 +47,7 @@ struct NavEdge {
     to: usize,
     traversal_cost: f32,
     flags: u32,
+    portal_center: Vec3,
 }
 
 #[derive(Clone, Debug)]
@@ -202,6 +203,7 @@ impl NavGraph {
                     to: to_index,
                     traversal_cost: connection.traversal_cost,
                     flags: connection.flags,
+                    portal_center: portal,
                 });
                 edge_count += 1;
             }
@@ -283,6 +285,39 @@ impl NavGraph {
         }
 
         nearest.map(|(index, _)| self.nodes[index].id)
+    }
+
+    /// Return a transition waypoint just beyond the shared portal.
+    ///
+    /// The small inward offset encourages the bot to cross into the next area
+    /// instead of stopping directly on a boundary where nearest-area snapping
+    /// could alternate between adjacent areas.
+    pub(crate) fn transition_waypoint(
+        &self,
+        from_area_id: u32,
+        to_area_id: u32,
+    ) -> Option<crate::abi::SpawnAiVec3> {
+        let &from_index = self.area_index.get(&from_area_id)?;
+        let edge = self.nodes[from_index]
+            .edges
+            .iter()
+            .find(|edge| self.nodes[edge.to].id == to_area_id)?;
+        let target_center = self.nodes[edge.to].center;
+        let dx = target_center.x - edge.portal_center.x;
+        let dy = target_center.y - edge.portal_center.y;
+        let dz = target_center.z - edge.portal_center.z;
+        let length = (dx * dx + dy * dy + dz * dz).sqrt();
+        let push = if length > 0.001 {
+            24.0f32.min(length * 0.5) / length
+        } else {
+            0.0
+        };
+
+        Some(crate::abi::SpawnAiVec3 {
+            x: edge.portal_center.x + dx * push,
+            y: edge.portal_center.y + dy * push,
+            z: edge.portal_center.z + dz * push,
+        })
     }
 
     /// Find a shortest weighted path using A*. The expansion limit prevents a
@@ -420,7 +455,7 @@ mod tests {
             to_area_id: to,
             flags: 0,
             traversal_cost: cost,
-            portal_center: SpawnAiVec3::default(),
+            portal_center: SpawnAiVec3 { x: 0.5, y: 0.0, z: 0.0 },
         }
     }
 
@@ -496,6 +531,29 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn transition_waypoint_is_offset_into_the_next_area() {
+        let areas = [
+            area(10, 0, 1, 0.0, 0.0, 0),
+            area(20, 1, 0, 100.0, 0.0, 0),
+        ];
+        let connections = [SpawnAiNavConnectionSnapshot {
+            struct_size: size_of::<SpawnAiNavConnectionSnapshot>() as u32,
+            from_area_id: 10,
+            to_area_id: 20,
+            flags: 0,
+            traversal_cost: 100.0,
+            portal_center: SpawnAiVec3 { x: 50.0, y: 8.0, z: 0.0 },
+        }];
+        let graph = NavGraph::from_snapshot(&areas, &connections).expect("valid graph");
+        let waypoint = graph.transition_waypoint(10, 20).unwrap();
+
+        assert!((waypoint.x - 74.0).abs() < 0.001);
+        assert!((waypoint.y - 8.0).abs() < 0.001);
+        assert_eq!(waypoint.z, 0.0);
+        assert!(graph.transition_waypoint(20, 10).is_none());
     }
 
     #[test]
