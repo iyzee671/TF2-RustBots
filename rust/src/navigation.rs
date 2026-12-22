@@ -621,6 +621,65 @@ impl NavGraph {
         })
     }
 
+    /// Convert a validated A* area sequence into an explicit sequence of
+    /// directional portals for Navigation V2. The legacy follower uses a
+    /// 42-unit portal-edge inset to keep the player hull clear of jambs; the
+    /// original geometry helper already applies 28 units, so V2 trims a
+    /// further 14 units from each end.
+    pub(crate) fn build_route_corridor(
+        &self,
+        route: &[u32],
+    ) -> Option<crate::navigation_v2::RouteCorridor> {
+        if route.is_empty() {
+            return None;
+        }
+
+        let mut portals = Vec::with_capacity(route.len().saturating_sub(1));
+        for pair in route.windows(2) {
+            let from_area_id = pair[0];
+            let to_area_id = pair[1];
+            let &from_index = self.area_index.get(&from_area_id)?;
+            let &to_index = self.area_index.get(&to_area_id)?;
+            let from_node = &self.nodes[from_index];
+            let to_node = &self.nodes[to_index];
+            let edge = from_node.edges.iter()
+                .find(|edge| self.nodes[edge.to].id == to_area_id)?;
+
+            let (mut left, mut right) = self.portal_sides(from_index, edge)?;
+            let segment_dx = right.x - left.x;
+            let segment_dy = right.y - left.y;
+            let segment_length = (segment_dx * segment_dx + segment_dy * segment_dy).sqrt();
+            if segment_length > 0.001 {
+                let additional_inset = 14.0f32.min(segment_length * 0.5);
+                let scale = additional_inset / segment_length;
+                left.x += segment_dx * scale;
+                left.y += segment_dy * scale;
+                right.x -= segment_dx * scale;
+                right.y -= segment_dy * scale;
+            }
+
+            let center_dx = to_node.center.x - from_node.center.x;
+            let center_dy = to_node.center.y - from_node.center.y;
+            portals.push(crate::navigation_v2::RoutePortal::new(
+                from_area_id,
+                to_area_id,
+                crate::abi::SpawnAiVec3 {
+                    x: edge.portal_center.x,
+                    y: edge.portal_center.y,
+                    z: edge.portal_center.z,
+                },
+                crate::abi::SpawnAiVec3 { x: left.x, y: left.y, z: edge.portal_center.z },
+                crate::abi::SpawnAiVec3 { x: right.x, y: right.y, z: edge.portal_center.z },
+                center_dx,
+                center_dy,
+                to_node.center.z - from_node.center.z,
+                edge.flags,
+            ));
+        }
+
+        crate::navigation_v2::RouteCorridor::new(route.to_vec(), portals)
+    }
+
     fn portal_sides(
         &self,
         from_index: usize,
