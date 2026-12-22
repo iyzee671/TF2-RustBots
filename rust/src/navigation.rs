@@ -14,6 +14,11 @@ use std::collections::{BinaryHeap, HashMap, VecDeque};
 const NAV_AREA_BLOCKED: u32 = 1 << 0;
 const NAV_AREA_JUMP: u32 = 1 << 2;
 const NAV_AREA_OBSTACLE_TOP: u32 = crate::abi::SPAWN_AI_NAV_OBSTACLE_TOP;
+const NAV_AREA_NO_JUMP: u32 = crate::abi::SPAWN_AI_NAV_NO_JUMP;
+const NAV_AREA_STAIRS: u32 = crate::abi::SPAWN_AI_NAV_STAIRS;
+const NAV_AREA_AVOID: u32 = crate::abi::SPAWN_AI_NAV_AVOID;
+const NAV_AREA_PRECISE: u32 = crate::abi::SPAWN_AI_NAV_PRECISE;
+const NAV_AVOID_COST_MULTIPLIER: f32 = 4.0;
 const NAV_CONNECTION_JUMP_UP: u32 = crate::abi::SPAWN_AI_NAV_CONNECTION_JUMP_UP;
 const COST_EPSILON: f32 = 0.000_01;
 
@@ -370,6 +375,11 @@ impl NavGraph {
                     continue;
                 }
 
+                if candidate.flags & NAV_AREA_AVOID != 0 {
+                    // The area can still be used as a bridge to other goals,
+                    // but do not choose it as an automatic wandering target.
+                    continue;
+                }
                 fallback.push(next_index);
                 if distance_squared >= min_squared && distance_squared <= max_squared {
                     preferred.push(next_index);
@@ -485,13 +495,15 @@ impl NavGraph {
             let edge = from_node.edges.iter()
                 .find(|edge| self.nodes[edge.to].id == to_area_id)?;
             let jump_required = self.transition_requires_jump(from_area_id, to_area_id);
-            let obstacle_top_transition =
-                (from_node.flags | to_node.flags) & NAV_AREA_OBSTACLE_TOP != 0;
-            let special_transition = jump_required || obstacle_top_transition;
+            let transition_flags = from_node.flags | to_node.flags;
+            let obstacle_top_transition = transition_flags & NAV_AREA_OBSTACLE_TOP != 0;
+            let precise_transition = transition_flags & NAV_AREA_PRECISE != 0;
+            let special_transition = jump_required
+                || obstacle_top_transition
+                || precise_transition;
             let (left, right) = if special_transition {
-                // Keep jump and obstacle-top portals as points; using full
-                // overlapping footprints could funnel through a neighbouring
-                // floor or smooth the route across an obstacle climb point.
+                // Keep jump, obstacle-top and precise portals as points;
+                // do not smooth across a traversal that needs exact alignment.
                 (edge.portal_center, edge.portal_center)
             } else {
                 self.portal_sides(from_index, edge)?
@@ -508,7 +520,13 @@ impl NavGraph {
             // immediate portal remains the target so the existing jump pulse
             // logic can trigger at its proper distance.
             if special_transition {
-                break;
+                // Preserve exact portal alignment for jump, obstacle-top and
+                // PRECISE transitions instead of letting the funnel aim past it.
+                return Some(crate::abi::SpawnAiVec3 {
+                    x: edge.portal_center.x,
+                    y: edge.portal_center.y,
+                    z: edge.portal_center.z,
+                });
             }
 
             if route_index + 1 == route.len() {
@@ -582,7 +600,8 @@ impl NavGraph {
         let mut second;
         if span_x >= span_y {
             let middle_y = edge.portal_center.y.clamp(min_y, max_y);
-            let inset = 18.0f32.min(span_x * 0.5);
+            // Player-centre clearance: 24-unit hull half-width plus margin.
+            let inset = 28.0f32.min(span_x * 0.5);
             first = Vec3 {
                 x: min_x + inset,
                 y: middle_y,
@@ -595,7 +614,7 @@ impl NavGraph {
             };
         } else {
             let middle_x = edge.portal_center.x.clamp(min_x, max_x);
-            let inset = 18.0f32.min(span_y * 0.5);
+            let inset = 28.0f32.min(span_y * 0.5);
             first = Vec3 {
                 x: middle_x,
                 y: min_y + inset,
@@ -660,6 +679,11 @@ impl NavGraph {
             // OBSTACLE_TOP is a climb point, not a generic jump instruction.
             // This locomotion layer deliberately routes around it rather than
             // issuing a speculative jump at the obstacle.
+            return false;
+        }
+        if transition_area_flags & (NAV_AREA_NO_JUMP | NAV_AREA_STAIRS) != 0 {
+            // Explicit map annotations win over inferred edge-height jumps.
+            // Stairs should be walked; NO_JUMP inhibits discontinuity jumps.
             return false;
         }
 
@@ -776,11 +800,16 @@ impl NavGraph {
                     continue;
                 }
 
-                // Connection flags are preserved in the graph for future
-                // traversal policies; this first pathfinding pass treats
-                // ordinary adjacency and ladder edges uniformly.
+                // Connection flags are preserved for traversal policies.
                 let _connection_flags = edge.flags;
-                let tentative_g = current.g_score + edge.traversal_cost;
+                // NAV_MESH_AVOID prefers other corridors when a safer
+                // alternative exists; it does not make the area impassable.
+                let area_cost = if self.nodes[next].flags & NAV_AREA_AVOID != 0 {
+                    edge.traversal_cost * NAV_AVOID_COST_MULTIPLIER
+                } else {
+                    edge.traversal_cost
+                };
+                let tentative_g = current.g_score + area_cost;
                 if tentative_g + COST_EPSILON >= g_scores[next] {
                     continue;
                 }
@@ -983,7 +1012,7 @@ mod tests {
             SpawnAiVec3 { x: 200.0, y: 100.0, z: 0.0 },
         ).expect("corridor target");
         assert!((target.x - 50.0).abs() < 0.1);
-        assert!((target.y - 2.0).abs() < 0.1);
+        assert!(target.y.abs() < 0.1);
     }
 
     #[test]
@@ -1028,6 +1057,86 @@ mod tests {
         ).expect("height-limited corridor target");
         assert!(target.x < 150.0);
         assert!(target.y < 60.0);
+    }
+
+    #[test]
+    fn narrow_doorway_portals_collapse_to_a_hull_safe_centre_line() {
+        let mut from = area(10, 0, 1, 0.0, 0.0, 0);
+        let mut to = area(20, 1, 0, 64.0, 0.0, 0);
+        from.half_width = 32.0;
+        to.half_width = 32.0;
+        from.half_depth = 24.0;
+        to.half_depth = 24.0;
+        let mut portal = connection(10, 20, 64.0);
+        portal.portal_center = SpawnAiVec3 { x: 32.0, y: 0.0, z: 0.0 };
+        let graph = NavGraph::from_snapshot(&[from, to], &[portal])
+            .expect("valid narrow doorway graph");
+
+        let (left, right) = graph.portal_sides(0, &graph.nodes[0].edges[0])
+            .expect("shared doorway portal");
+        assert!(same_point_2d(left, right));
+        assert!(left.y.abs() < 0.001);
+    }
+
+    #[test]
+    fn astar_prefers_a_detour_around_nav_mesh_avoid_areas() {
+        let areas = [
+            area(10, 0, 2, 0.0, 0.0, 0),
+            area(20, 2, 1, 100.0, 0.0, NAV_AREA_AVOID),
+            area(30, 3, 1, 0.0, 100.0, 0),
+            area(40, 4, 0, 200.0, 0.0, 0),
+        ];
+        let connections = [
+            connection(10, 20, 1.0),
+            connection(20, 40, 1.0),
+            connection(10, 30, 1.5),
+            connection(30, 40, 1.5),
+        ];
+        let graph = NavGraph::from_snapshot(&areas, &connections)
+            .expect("valid avoid-area graph");
+        assert_eq!(
+            graph.find_path(10, 40, 32),
+            PathSearchResult::Found(vec![10, 30, 40])
+        );
+    }
+
+    #[test]
+    fn stairs_and_no_jump_annotations_suppress_inferred_jumps() {
+        for flag in [NAV_AREA_STAIRS, NAV_AREA_NO_JUMP] {
+            let areas = [
+                area(10, 0, 1, 0.0, 0.0, 0),
+                area(20, 1, 0, 100.0, 0.0, flag | NAV_AREA_JUMP),
+            ];
+            let mut connection = connection(10, 20, 100.0);
+            connection.flags = NAV_CONNECTION_JUMP_UP;
+            let graph = NavGraph::from_snapshot(&areas, &[connection])
+                .expect("valid no-jump graph");
+            assert!(!graph.transition_requires_jump(10, 20));
+        }
+    }
+
+    #[test]
+    fn precise_areas_stop_corridor_funneling_at_their_portal() {
+        let areas = [
+            area(10, 0, 1, 0.0, 0.0, 0),
+            area(20, 1, 1, 100.0, 0.0, NAV_AREA_PRECISE),
+            area(30, 2, 0, 100.0, 100.0, 0),
+        ];
+        let connections = [
+            connection(10, 20, 100.0),
+            connection(20, 30, 100.0),
+        ];
+        let graph = NavGraph::from_snapshot(&areas, &connections)
+            .expect("valid precise corridor");
+        let target = graph.route_lookahead_target(
+            SpawnAiVec3 { x: 0.0, y: 0.0, z: 0.0 },
+            10,
+            &[10, 20, 30],
+            1,
+            SpawnAiVec3 { x: 100.0, y: 100.0, z: 0.0 },
+        ).expect("precise portal target");
+        assert!((target.x - 0.5).abs() < 0.1);
+        assert!(target.y.abs() < 0.1);
     }
 
     #[test]
