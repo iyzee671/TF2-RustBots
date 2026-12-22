@@ -72,7 +72,7 @@ The admin interface now supports `sm_rustbots_goto <bot_client> <x> <y> <z>` and
 
 For each transition Rust uses the extracted connection portal, with a small offset into the next area so the bot doesn't aim to stop on the shared boundary. If the bot enters an area outside its route, Rust attempts a new route from that area. Movement and yaw are returned as ordinary action records; SourcePawn applies only those flagged fields to `OnPlayerRunCmd`. A destination within the arrival tolerance produces zero movement, and clearing a goal also produces a stop action.
 
-The route follower uses navmesh portal geometry and a short lookahead funnel rather than aiming at each portal centre independently. It pulls a path through up to eight consecutive portals, insets the usable portal edges to avoid hugging brush corners, and limits lookahead across stacked floors and jump transitions. Sharp turns reduce forward speed. Stuck detection measures progress toward the active steering target: after 0.45 seconds without at least 16 units of improvement in horizontal distance, it sends one grounded jump pulse. If the bot is still stuck at the next check, Rust excludes the blocked directed nav connection in both directions and runs A* again. If no alternate route exists, the bot stops instead of retrying the same portal. This remains graph-based navigation rather than physical hull-trace steering; it can route around a prop only when the navmesh contains an alternate corridor. Stair/floor route hysteresis and curved-corridor steering are covered in Stage 4H. Jump hints are covered separately in Stage 4E, and stuck-triggered jumping in Stage 4F. Ladders, crouch traversal, class-specific Scout movement, dynamic blockers and combat remain outside this milestone.
+The Rust route follower uses navmesh portal geometry and a short lookahead funnel rather than aiming at each portal centre independently. It pulls a path through up to eight consecutive portals, insets the usable portal edges to avoid hugging brush corners, and limits lookahead across stacked floors and jump transitions. Sharp turns reduce forward speed. Stuck detection measures progress toward the active steering target: after 0.45 seconds without at least 16 units of improvement in horizontal distance, it sends one grounded jump pulse. If the bot is still stuck at the next check, Rust excludes the blocked directed nav connection in both directions and runs A* again. If no alternate route exists, the bot stops instead of retrying the same portal. Stage 4J adds a separate short-range player-hull sweep after Rust chooses its heading; the route itself remains a static navmesh graph. Stair/floor route hysteresis and curved-corridor steering are covered in Stage 4H. Jump hints are covered separately in Stage 4E, and stuck-triggered jumping in Stage 4F. Ladders, crouch traversal, class-specific Scout movement, full dynamic nav-blocker integration and combat remain outside this milestone.
 ### Stage 4E — jump traversal from navmesh edge discontinuities
 
 Version 0.8.0 introduced grounded single-jump button actions for areas explicitly marked `NAV_MESH_JUMP`. Live testing on Harvest showed that this was insufficient for the red top balcony: the ground and balcony are connected in the navmesh, but the window opening itself has no navmesh area and the relevant connected areas are not necessarily marked with that area attribute.
@@ -105,6 +105,14 @@ The area selector now keeps its current route anchor while it remains within 72 
 Version 0.14.0 preserves the TF2 `NAV_MESH_OBSTACLE_TOP` area attribute (displayed as `OBSTACLE` by the nav editor) in the existing nav-area flags field. This attribute identifies a climb point on top of an obstacle; it is not equivalent to a normal walking surface or a generic instruction to jump.
 
 Because the current movement controller does not implement reliable obstacle climbing, A* treats obstacle-top areas as non-traversable intermediate nodes. They remain valid when the bot is already standing on one or when an administrator explicitly chooses one as the destination, but ordinary routes will go around them when a bypass exists. Automatic wandering neither selects obstacle-top areas as goals nor routes through them. Transitions touching an obstacle-top area do not emit speculative jump actions, and the corridor funnel stops at that portal instead of smoothing through the obstacle. The C ABI struct layout and ABI version remain unchanged. Rust regression tests cover bypass selection, endpoint exceptions and jump suppression; live Harvest validation around the terrace handle is still required.
+
+### Stage 4J — doorway and displacement collision steering
+
+Version 0.15.0 adds local collision checks after Rust produces its navmesh heading. The SourcePawn command hook performs at most one check per bot every 0.12 seconds, sweeping the bot's player collision hull 64 units ahead with `MASK_PLAYERSOLID`. The trace ignores the bot itself but includes player-solid world geometry, player clips, doors and solid entities. The lowest 18 units are omitted from this steering hull so small lips that TF2 can step over do not cause unnecessary detours.
+
+When the direct heading is blocked, the plugin samples headings at ±5, ±10, ±20, ±30, ±45 and ±60 degrees. It selects a sufficiently clear direction, preferring higher clearance and then a smaller turn, and reduces forward speed during the local detour. If no sampled heading is clear, it stops forward input for that command rather than repeatedly pushing into the obstruction; the existing Rust stuck recovery remains the fallback. `sm_rustbots_local_avoidance` defaults to `1` and can be set to `0` to compare behavior without the local steering layer.
+
+The Rust funnel now insets portal centre-line boundaries by 28 units, approximately the Scout hull half-width plus a small margin. Narrow portals collapse to a centre target instead of encouraging the bot to scrape the jamb. The extractor also preserves `NAV_MESH_NO_JUMP`, `NAV_MESH_STAIRS`, `NAV_MESH_AVOID` and `NAV_MESH_PRECISE`: stairs/no-jump annotations suppress inferred jump pulses, avoid areas receive a four-times A* traversal cost and are not selected as random destinations, and precise areas stop corridor smoothing at their portal. Rust tests cover narrow-doorway geometry and these movement annotations; local SourcePawn compilation and live Harvest validation around spawn exits, displacement lips and smooth clip-brush rocks are still required.
 
 ## SourceMod extension API compatibility
 
@@ -145,7 +153,7 @@ Compile both plugins from `sourcemod/scripting/` with SourceMod's `spcomp.exe` a
 
 The `tf2_rustbots.inc` include declares the extension dependency and native interfaces, including grounded-state input and returned jump-button actions. Place the compiled `.smx` files under `tf/addons/sourcemod/plugins/`.
 
-Compile the plugin after updating the repository so the `sm_rustbots_path`, `sm_rustbots_goto`, `sm_rustbots_stop` commands, the `sm_rustbots_wander` ConVar and the random-goal native declaration are included.
+Compile the plugin after updating the repository so the `sm_rustbots_path`, `sm_rustbots_goto`, `sm_rustbots_stop` commands, the `sm_rustbots_wander` and `sm_rustbots_local_avoidance` ConVars and the random-goal native declaration are included.
 
 ## Test commands
 
@@ -156,6 +164,8 @@ Compile the plugin after updating the repository so the `sm_rustbots_path`, `sm_
     sm_rustbots_stop <bot_client>
     sm_rustbots_wander 1
     sm_rustbots_wander 0
+    sm_rustbots_local_avoidance 1
+    sm_rustbots_local_avoidance 0
     sm_rustbots_remove
 
 The first command creates one RED Scout fake client. While it is in-game, the C++ extension reads its native player state through `IPlayerInfo` and forwards an immutable snapshot to Rust. The first successful bot tick after nav data is available also triggers the one-time-per-map navmesh copy and Rust graph build.
@@ -173,7 +183,7 @@ To query a route, use the bot's client index shown by `sm_rustbots_status` and s
 
 The example coordinates are placeholders; choose a goal point on the current map. A successful response prints the resolved start/goal area IDs and the ordered route area IDs. Status 6 means the Rust graph is not cached for this map, 7 means the start or goal could not be snapped within 512 units, 8 means no route exists, 9 means the 8,192-expansion budget was reached, and 3 means the route exceeds the 512-area diagnostic output buffer.
 
-The `path` command is diagnostic only. To move a bot manually, assign a destination with `goto`; use `stop` to clear it. To enable automatic navigation, run `sm_rustbots_wander 1`; use `sm_rustbots_wander 0` to disable automatic retargeting. The ConVar defaults to `0`. It selects only graph-reachable nav-area centres, uses the preferred 384–4096-unit distance band when possible, and retargets on arrival or after 12 seconds without horizontal movement. Manual `goto` and `stop` override auto-wander for the affected bot until the ConVar is toggled off and back on. The current locomotion pass supports ordinary walking, navmesh-hinted single jumps, and up to two grounded jump retries before bidirectional blocked-portal avoidance and A* rerouting. It still does not climb ladders, crouch, use Scout double-jump, or perform physical collision-aware steering. The remove command kicks only bots created by this plugin. Plugin unload and map end also clean up project-owned bots.
+The `path` command is diagnostic only. To move a bot manually, assign a destination with `goto`; use `stop` to clear it. To enable automatic navigation, run `sm_rustbots_wander 1`; use `sm_rustbots_wander 0` to disable automatic retargeting. The ConVar defaults to `0`. It selects only graph-reachable nav-area centres, uses the preferred 384–4096-unit distance band when possible, and retargets on arrival or after 12 seconds without horizontal movement. Manual `goto` and `stop` override auto-wander for the affected bot until the ConVar is toggled off and back on. Local collision-aware steering is enabled by default; `sm_rustbots_local_avoidance 0` disables the 64-unit hull sweeps for direct comparison, and `sm_rustbots_local_avoidance 1` restores them. The current locomotion pass supports ordinary walking, navmesh-hinted single jumps and local collision-aware steering, with one grounded jump retry before bidirectional blocked-portal avoidance and A* rerouting. It still does not climb ladders, crouch or use Scout double-jump. The remove command kicks only bots created by this plugin. Plugin unload and map end also clean up project-owned bots.
 
 ## Migration principles
 
@@ -209,8 +219,9 @@ The `path` command is diagnostic only. To move a bot manually, assign a destinat
 | Random reachable navmesh goal selection | Implemented in Rust/C++ with Rust tests and linked ABI smoke coverage |
 | Automatic random navmesh wandering | Implemented in SourcePawn as opt-in `sm_rustbots_wander`; local plugin compilation and live TF2 verification pending |
 | Curved-corridor steering and stair route stability | Implemented in 0.13.0; funnel, stacked-floor, stair-anchor and vertical-portal regression tests pass on Windows and Linux CI; live Harvest verification pending |
-| TF2 OBSTACLE / obstacle-top area handling | Implemented in 0.14.0; Rust regression tests added; Windows and Linux CI plus live Harvest validation pending |
-| Physical obstacle avoidance / trace-based steering | Not implemented; current recovery reroutes over alternate navmesh connections only |
+| TF2 OBSTACLE / obstacle-top area handling | Implemented in 0.14.0; Rust regression tests added; Windows and Linux CI passed; live Harvest validation pending |
+| TF2 NO_JUMP / STAIRS / AVOID / PRECISE area semantics | Extracted in 0.15.0; Rust route-cost and traversal tests added; CI pending |
+| Physical obstacle avoidance / trace-based steering | Implemented in 0.15.0 as throttled local hull steering; live validation pending |
 | Scout double-jump, ladders and class-specific movement | Not implemented |
 | Combat actions | Not started |
 
