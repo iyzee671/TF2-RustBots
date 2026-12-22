@@ -126,10 +126,15 @@ impl RoutePortal {
         let opening_width = (dx * dx + dy * dy).sqrt();
 
         // Portal endpoints have already been inset for player-hull clearance.
-        // Narrow openings stay centred; spare width allows a stable individual
-        // lane preference to shift the approach target.
+        // Narrow openings stay centred. On wide openings, keep lane variation
+        // subtle and cap its physical displacement so it cannot create a
+        // large lateral swing while rounding the portal.
         let lane_strength = ((opening_width - 48.0) / 128.0).clamp(0.0, 0.55);
-        current_fraction + (preferred - current_fraction) * lane_strength
+        let requested_shift = (preferred - current_fraction)
+            * opening_width
+            * lane_strength;
+        let bounded_shift = requested_shift.clamp(-18.0, 18.0);
+        current_fraction + bounded_shift / opening_width
     }
 
     /// Aim through the opening, not at the portal boundary itself. The target
@@ -1288,9 +1293,11 @@ mod tests {
 
         let wide_left = target_for_lane(150.0, 0.25);
         let wide_right = target_for_lane(150.0, 0.75);
-        assert!(wide_left.y < -20.0);
-        assert!(wide_right.y > 20.0);
-        assert!(wide_right.y - wide_left.y > 40.0);
+        assert!(wide_left.y < -17.9);
+        assert!(wide_right.y > 17.9);
+        assert!(wide_left.y >= -18.1);
+        assert!(wide_right.y <= 18.1);
+        assert!(wide_right.y - wide_left.y <= 36.2);
 
         let narrow_left = target_for_lane(20.0, 0.25);
         let narrow_right = target_for_lane(20.0, 0.75);
