@@ -815,6 +815,7 @@ float NormalizeLocalYaw(float yaw)
 }
 
 void ClearBotState(int client)
+{
     ResetLocalSteering(client);
     g_ManagedBot[client] = false;
     g_ManagedUserId[client] = 0;
