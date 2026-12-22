@@ -13,7 +13,7 @@ public Plugin myinfo =
     name = "TF2-RustBots",
     author = "iyzee671",
     description = "Rust navmesh path-following TF2 bot framework",
-    version = "0.7.0",
+    version = "0.8.0",
     url = "https://github.com/iyzee671/TF2-RustBots"
 };
 
@@ -45,7 +45,7 @@ public void OnPluginStart()
         "Clears a managed bot's destination and stops it.");
 
     PrintToServer(
-        "[TF2-RustBots] Stage 4D ready; ABI %d. Use sm_rustbots_add and sm_rustbots_goto.",
+        "[TF2-RustBots] Stage 4E ready; ABI %d. Use sm_rustbots_add and sm_rustbots_goto.",
         TF2RustBots_GetAbiVersion());
 }
 
@@ -407,23 +407,29 @@ public Action OnPlayerRunCmd(
         return Plugin_Continue;
     }
 
-    // The extension reads the native IPlayerInfo snapshot. SourcePawn only
-    // supplies TF2's class ID plus the command's server tick/time context.
+    // The extension reads the native IPlayerInfo snapshot. SourcePawn supplies
+    // TF2's class ID, grounded state and command tick/time context.
+    bool isGrounded = (GetEntityFlags(client) & FL_ONGROUND) != 0;
     float forwardMove = 0.0;
     float sideMove = 0.0;
     float upMove = 0.0;
     float desiredYaw = 0.0;
+    int buttonMask = 0;
+    int buttonValues = 0;
     int actionFlags = 0;
 
     int status = TF2RustBots_TickBot(
         client,
         view_as<int>(TF2_GetPlayerClass(client)),
+        isGrounded,
         GetGameTickCount(),
         GetGameTime(),
         forwardMove,
         sideMove,
         upMove,
         desiredYaw,
+        buttonMask,
+        buttonValues,
         actionFlags);
 
     if (status == 0)
@@ -438,6 +444,11 @@ public Action OnPlayerRunCmd(
             commandMove[0] = forwardMove;
             commandMove[1] = sideMove;
             commandMove[2] = upMove;
+        }
+
+        if ((actionFlags & TF2RB_ACTION_SET_BUTTONS) != 0)
+        {
+            buttons = (buttons & ~buttonMask) | (buttonValues & buttonMask);
         }
     }
     else
@@ -461,8 +472,8 @@ public Action OnPlayerRunCmd(
         g_LastReportedStatus[client] = 0;
     }
 
-    // Stage 4D applies only the movement and yaw fields returned by Rust.
-    // Buttons, jumping, firing and weapon selection remain untouched.
+    // Stage 4E applies Rust movement, yaw and explicit button-mask actions.
+    // The first button action is a one-command jump pulse; combat remains off.
     return Plugin_Continue;
 }
 
