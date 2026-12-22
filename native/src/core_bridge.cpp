@@ -96,4 +96,29 @@ SpawnAiStatus CoreBridge::FindPath(
         goal_area_id);
 }
 
+SpawnAiStatus CoreBridge::PickRandomGoal(
+    const std::uint32_t map_generation,
+    const SpawnAiVec3 start_position,
+    const float min_distance,
+    const float max_distance,
+    const std::uint64_t random_seed,
+    SpawnAiVec3 *goal_position,
+    std::uint32_t *goal_area_id) noexcept {
+    if (context_ == nullptr || goal_position == nullptr || goal_area_id == nullptr) {
+        return SPAWN_AI_STATUS_INVALID_ARGUMENT;
+    }
+
+    *goal_position = SpawnAiVec3{};
+    *goal_area_id = 0;
+    return spawn_ai_pick_random_goal(
+        context_,
+        map_generation,
+        start_position,
+        min_distance,
+        max_distance,
+        random_seed,
+        goal_position,
+        goal_area_id);
+}
+
 } // namespace spawn_ai
